@@ -20,7 +20,7 @@ PR [#97](https://github.com/2Zest/OpenDot-RetailOps/pull/97) 的历史 HEAD 为 
 - 当时没有受控 Provider Relay/Gateway；只读 Agent 连接 Docker `Internal=true` 网络，Relay/模型请求均未启动。没有读取或导出凭据、访问原 Home、创建 Agent Session 或调用 Provider API。因当时 Provider 主机和模型 ID 未确认，真实模型节点 BLOCKED。
 - PR #97 的历史文档检查为 `npm run docs:check` 292 份通过、`git diff --cached --check` 通过（均退出码 0）。它提出的安全边界包括固定 Provider 目标、Internal Agent 网络、短期任务令牌、TLS/请求限制、无自动重试、脱敏审计和 fixture 专属验证。
 
-本回执下文记录上述 N0 阻塞之后的实现与验证，因此与 PR #97 内容构成连续历史，不将原静态 fixture 核对改写成真实运行证据。覆盖完整后，关闭旧 PR #97，避免相同回执路径重复合并；Issue #8 继续保持未完成。
+本回执下文记录上述 N0 阻塞之后的实现与验证，因此与 PR #97 内容构成连续历史，不将原静态 fixture 核对改写成真实运行证据。原始回执已完整纳入附录 A，因此 PR #97 已关闭且未合并；Issue #8 仍未完成。
 
 ## Provider、SDK 协议与价格
 
@@ -72,12 +72,12 @@ PR [#97](https://github.com/2Zest/OpenDot-RetailOps/pull/97) 的历史 HEAD 为 
 - #8 原契约仍待真实产品入口运行：模型自主读取两个 fixture、多轮消费 tool result、缺失文件错误回流后继续、实际拒绝越权读取、重复请求/取消、持久化及真实用量/成本均 **NOT_RUN**。
 - 合成 Provider、单元测试与 Docker 生命周期测试不能替代真实 DeepSeek 调用；程序注入的负向探测也不能描述成模型自主行为。
 - 本轮没有真实 API Key、Token 或用户数据进入日志、源码或 Git。聊天中此前曾出现凭据样式内容；本轮未读取、未使用、未复制。该凭据应先在 Provider 侧撤销/轮换，新凭据只可在独立隔离实例的产品配置界面输入，不要发送至聊天、命令行或 GitHub。
-- 产品实例须使用专属 worktree 数据目录、loopback 端口、专属 internal 网络、独立 SQLite/Session/IPC 和 #7 专用 fixture；不得访问原 Home。用户安全录入凭据之后才可执行真实模型验收。当前报告不标记 #8 完成，Issue 保持 OPEN/IN_PROGRESS，#16 保持 BLOCKED，DAG 不变。
+- 产品实例须使用专属 worktree 数据目录、loopback 端口、专属 internal 网络、独立 SQLite/Session/IPC 和 #7 专用 fixture；不得访问原 Home。用户安全录入凭据之后才可执行真实模型验收。当前报告不标记 #8 完成，Issue 保持 OPEN/BLOCKED，#16 保持 BLOCKED，DAG 不变。
 
 ## 后续
 
 1. 完成 docs:check、格式与 diff 检查并提交本报告及当前四个 Relay 文件到原 PR #100。
-2. 确认 PR #100 已完整包含 PR #97 的上述 N0 阻塞历史后关闭 PR #97（不合并重复文件，不关闭 Issue #8）。
+2. 已确认 PR #100 完整包含 PR #97 的原始回执并关闭 PR #97（未合并重复文件，未关闭 Issue #8）。
 3. 待用户撤销/轮换此前暴露的凭据，并从隔离产品 UI 注入新凭据后，执行真实模型多步只读验收。只有真实运行证据通过，才能评估 #8 是否完成。
 
 日志与截图：本轮真实 Docker 冒烟无截图；自动化测试由命令行 Vitest 输出保留在本地会话，没有提交包含敏感环境信息的日志。
