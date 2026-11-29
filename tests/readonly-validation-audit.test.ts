@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanupReadonlyValidationInstance } from '../src/readonly-validation-policy.js';
 import {
+  isCompleteReadonlyValidationAudit,
   persistReadonlyValidationAudit,
   readReadonlyValidationAudit,
 } from '../src/readonly-validation-audit.js';
@@ -81,6 +82,7 @@ describe('readonly validation durable audit', () => {
     expect(serialized).not.toContain('SYNTHETIC-BODY');
     const records = readReadonlyValidationAudit(dataDir, taskRunId);
     expect(records).toHaveLength(3);
+    expect(isCompleteReadonlyValidationAudit(records)).toBe(true);
     expect(records[1]).toMatchObject({
       event: 'usage',
       model: 'deepseek-v4.1-flash',
@@ -169,5 +171,71 @@ describe('readonly validation durable audit', () => {
         terminalState: 'uncertain',
       }),
     ).toThrow('directory boundary rejected');
+  });
+
+  it('does not accept a ready-only audit as a successful real-model run', () => {
+    const dataDir = createDataRoot();
+    const taskRunId = 'task-audit-ready-only-001';
+    persistReadonlyValidationAudit({
+      dataDir,
+      taskRunId,
+      events: [{ event: 'ready' }],
+      terminalState: 'completed',
+    });
+    expect(
+      isCompleteReadonlyValidationAudit(
+        readReadonlyValidationAudit(dataDir, taskRunId),
+      ),
+    ).toBe(false);
+  });
+
+  it('does not accept usage records missing valid token or cost evidence', () => {
+    const dataDir = createDataRoot();
+    const taskRunId = 'task-audit-missing-usage-001';
+    persistReadonlyValidationAudit({
+      dataDir,
+      taskRunId,
+      events: [
+        { event: 'ready' },
+        {
+          event: 'usage',
+          request: 1,
+          model: 'deepseek-flash',
+          inputTokens: 10,
+          outputTokens: 2,
+          budgetEnforcement: 'relay_local_guard',
+        },
+      ],
+      terminalState: 'completed',
+    });
+    expect(
+      isCompleteReadonlyValidationAudit(
+        readReadonlyValidationAudit(dataDir, taskRunId),
+      ),
+    ).toBe(false);
+  });
+
+  it('does not accept an audit without a terminal record or with a truncated JSONL record', () => {
+    const dataDir = createDataRoot();
+    const taskRunId = 'task-audit-incomplete-001';
+    const auditDir = path.join(
+      dataDir,
+      'retailops',
+      '00f-validation',
+      'audits',
+    );
+    fs.mkdirSync(auditDir, { mode: 0o700 });
+    const auditFile = path.join(auditDir, taskRunId + '.jsonl');
+    fs.writeFileSync(
+      auditFile,
+      JSON.stringify({ taskRunId, event: 'ready' }) + '\n',
+      { mode: 0o600 },
+    );
+    const records = readReadonlyValidationAudit(dataDir, taskRunId);
+    expect(isCompleteReadonlyValidationAudit(records)).toBe(false);
+    fs.writeFileSync(auditFile, JSON.stringify({ taskRunId, event: 'ready' }));
+    expect(() => readReadonlyValidationAudit(dataDir, taskRunId)).toThrow(
+      'readonly_validation audit is incomplete',
+    );
   });
 });

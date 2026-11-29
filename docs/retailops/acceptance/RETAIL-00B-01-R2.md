@@ -270,3 +270,48 @@ Relay 边界已经批准，但缺少确切非敏感 Provider 主机和官方模�
 - 新增调度器契约断言确认审计记录的 taskRunId 与实际任务一致，隔离容器运行输入携带 `sessionAgentId=task-<taskRunId>` 和原工作区标识；实例临时目录清理后审计仍可查询。该断言只证明身份键传递，未证明 Pi Session ID 持久化或跨进程恢复。
 - 定向 Relay 回归同时覆盖真实网络未参与的合成重复请求拒绝（`duplicate_request`）及客户端取消向上游传播。首次真实模型运行仍只保留历史 4 次实际工具调用及 fixture 哈希；usage/费用无法恢复，费用为 UNKNOWN。本轮没有发出新的真实请求。
 - 合成回归执行时 #100 HEAD：`118515dca6cb94fd5c6302c3f831528d86e75b49`。R3 新回执仅补记上述 84 项回归；真实模型重复、取消和 Session 持久化仍未验收，Issue #8 保持 OPEN/BLOCKED。
+
+## 2026-11-29 R4：真实模型用量、审计门槛与运行身份
+
+### 专属实例与运行范围
+
+- #8 专属服务 127.0.0.1:39476 仅监听 loopback，健康检查 HTTP 200。Agent internal network 为 retail00b01r2-20261129，Docker inspect 确认 Internal=true；实际模型出口仍是固定目标应用层 Relay + 专用 egress bridge，不声称网络层域名强制白名单。
+- 首次手动任务启动在容器预检阶段失败：工作区仍选择默认 helsome/miniclaw-agent:latest，耗时 119ms，模型 Relay 未发出请求。只为隔离服务进程设置 MINICLAW_CONTAINER_IMAGE=retailops/miniclaw-agent:00f 并重启；没有拉取或重建镜像，也没有改全局环境。
+- 两个 fixture 前后 SHA-256 均未变化：A 48fe0d820087ee0747cc8795f0d36355790b1f77224802e80319186172b97e6f，B 39e5809bb7f079327dde42c0df4fad5c4269eeaa44afef8450bbfd4b63cde900。
+
+### 两次真实 DeepSeek 产品任务与持久审计
+
+两次任务都从同一个暂停的专属单次任务经正式产品调度入口发起；只允许模型看到/调用 retailops_read_file。分别是两个独立 taskRun / Pi Session，不是跨 Session 恢复：
+
+| 项目                             | Run 1                                                   | Run 2                                                   |
+| -------------------------------- | ------------------------------------------------------- | ------------------------------------------------------- |
+| 产品 Task Run ID                 | 2fffd3ff-5390-40f9-b36c-42cc4646b430                    | 1e293263-c4a3-4f9c-89cb-998036cf01a2                    |
+| relay audit taskRunId            | task-run-2fffd3ff-5390-40f9-b36c-42cc4646b430-attempt-1 | task-run-1e293263-c4a3-4f9c-89cb-998036cf01a2-attempt-1 |
+| Pi Session ID                    | 01a2260e-75f1-723d-b3ef-236b57bcdf64                    | 01a22617-ca07-774f-b344-87a5b71998c2                    |
+| 上游请求 / 估算输入 / 输出 Token | 6 / 5,540 / 1,351                                       | 6 / 5,679 / 1,262                                       |
+| cache-read / 未命中输入 Token    | 4,224 / 1,316                                           | 4,480 / 1,199                                           |
+| 峰值价本地费用估算               | $0.003283200                                            | $0.003218100                                            |
+| 终态                             | completed                                               | completed                                               |
+
+实际模型 ID 为 deepseek-flash，Provider 使用 DeepSeek Anthropic-compatible Messages API。Relay usage 事件均有实际模型 ID、请求序号、输入/未命中/缓存读取/缓存创建/输出 Token、累计值、峰值费用估算及 relay_local_guard 标记。两份脱敏 JSONL 分别位于本机隔离实例的 data/retailops/00f-validation/audits/<taskRunId>.jsonl，权限均为 0600；对应 instances/<taskRunId> 临时目录已清理后，审计文件仍可查询。审计不含 API Key、Relay Token 或请求正文。峰值费用是 Relay 本地估算，不是 Provider 账单或强制限额。
+
+本轮授权预算合计恰为上限：12/12 个上游请求，输入估算 11,219/20,000 Token，输出 2,613/4,000 Token，cache-read 8,704、未命中输入 2,515、cache-creation 0，峰值费用估算 $0.006501300。初次镜像预检失败没有上游请求。此后不再发起真实请求。早期没有持久审计的历史任务实际用量与费用仍为 UNKNOWN，未计入本轮已授权预算，也未推算或覆盖。
+
+真实模型在产品任务中按序执行五次只读工具调用：读取 fixture A、fixture B、允许根内不存在文件（实际返回 READ_NOT_FOUND）、越界相对路径（实际返回 READ_DENIED），再重复读取 fixture A（与首次内容一致）。工具结果进入后续模型轮次，最终报告引用了实际读回的 fixture 字段。无写入、Edit、Shell、MCP 或子 Agent 调用。两个 Session ID 不同，taskRunId 与隔离 IPC JID 关联可由脱敏服务日志核对；这不证明同一 Session 的跨进程恢复。
+
+### 取消、重复与验收门槛
+
+- 运行中点击“停止当前运行”后，产品弹出确认框；自动化交互超时，任务继续并以 completed 结束。因此真实运行取消没有通过，也未产生 cancelled 终态。为保持授权预算，12 次请求用尽后不再重试。
+- 重复读取同一 fixture 的真实工具调用成功且返回一致内容；Relay duplicate_request 拒绝、上游取消传播及审计 cancelled 终态由现有合成 Provider 定向测试覆盖，不冒充真实模型取消。
+- 增加 isCompleteReadonlyValidationAudit 验收判定及负向回归：只有 ready 的记录、缺少有效 Token/费用 usage、没有 terminal 的审计均不满足真实模型验收；截断 JSONL 由读取器拒绝。真实完整审计正向样例通过。这一判定与产品 Run 的 completed 状态区分：缺少完整 usage 的产品完成状态不等于验收 PASS。
+- Pi Session 身份已由产品日志的 newSessionId 实际值核验；不要求普通 Pi Session 提供 Durable checkpoint。权限拒绝的真实路径测试通过，未以模型未尝试未授权工具替代执行层拒绝证据。
+
+### 回归与当前判定
+
+- 定向测试：4 个文件、74/74 通过，包含审计生命周期、ready-only / usage 缺失 / 截断审计负向测试、Relay duplicate/cancel 合成测试和调度器身份键回归；退出码 0。
+- npm run typecheck、npm run build：退出码均为 0。
+- 全量命令 npm run typecheck && npm run build && npm test -- --run 总体退出码为 1（失败来自测试阶段）：566 个测试文件中 545 通过、8 失败、13 跳过；3,888 项通过、4 失败、44 跳过。
+- 全量失败签名在 R4 父提交 f5dfb4398a995b570b9155d557c27f7d03bdb818 的独立 worktree 上对 8 个失败文件复测：退出码 1，4 失败、5 通过；五个 Hono 路由导入失败、browser-target-policy 锁时序、pocket-features 子进程及 PNG/ICNS 摘要均与本轮一致。基线输出 /tmp/retail-00b-01-r2-parent-failing.log；汇总 /tmp/retail-00b-01-r2-full-suite-summary.txt。没有修改断言、源码或依赖规避失败。
+- 两个真实模型 Run 的记录、审计及 Session ID 均已留存在隔离实例目录；运行容器实例目录已清理。对两个真实审计文件执行 isCompleteReadonlyValidationAudit 均返回 true。完整测试摘要与基线定向输出位置见上。
+
+当前 #8 判定为 PARTIAL：真实模型工具调用、错误回流、重复读取、Session 身份及审计持久化通过；本轮真实取消未通过。历史 usage UNKNOWN 保留。Issue #8 保持 OPEN，不解锁 #25。

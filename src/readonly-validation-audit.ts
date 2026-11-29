@@ -307,3 +307,64 @@ export function readReadonlyValidationAudit(
       return { taskRunId, ...sanitize(row) };
     });
 }
+
+/** A successful real-model acceptance requires a durable, usage-bearing audit. */
+export function isCompleteReadonlyValidationAudit(
+  records: readonly PersistedReadonlyValidationAuditRecord[],
+): boolean {
+  if (records.length < 3 || records[0]?.event !== 'ready') return false;
+  const terminal = records.at(-1);
+  if (
+    terminal?.event !== 'terminal' ||
+    terminal.terminalState !== 'completed' ||
+    records
+      .slice(1, -1)
+      .some(
+        (record) => record.event === 'terminal' || record.event === 'blocked',
+      )
+  )
+    return false;
+
+  const usage = records
+    .slice(1, -1)
+    .filter((record) => record.event === 'usage');
+  if (usage.length === 0 || terminal.requests !== usage.length) return false;
+  const models = new Set<string>();
+  for (const [index, record] of usage.entries()) {
+    if (
+      record.request !== index + 1 ||
+      !record.model ||
+      !MODELS.has(record.model) ||
+      record.inputTokens === undefined ||
+      record.outputTokens === undefined ||
+      record.uncachedInputTokens === undefined ||
+      record.cacheReadInputTokens === undefined ||
+      record.cacheCreationInputTokens === undefined ||
+      record.cumulativeInputTokens === undefined ||
+      record.cumulativeUncachedInputTokens === undefined ||
+      record.cumulativeCacheReadInputTokens === undefined ||
+      record.cumulativeCacheCreationInputTokens === undefined ||
+      record.cumulativeOutputTokens === undefined ||
+      record.estimatedCostUsdAtPeak === undefined ||
+      record.budgetEnforcement !== 'relay_local_guard'
+    )
+      return false;
+    models.add(record.model);
+  }
+
+  const lastUsage = usage.at(-1)!;
+  const terminalModels = [...(terminal.actualModels ?? [])].sort();
+  return (
+    terminal.cumulativeInputTokens === lastUsage.cumulativeInputTokens &&
+    terminal.cumulativeUncachedInputTokens ===
+      lastUsage.cumulativeUncachedInputTokens &&
+    terminal.cumulativeCacheReadInputTokens ===
+      lastUsage.cumulativeCacheReadInputTokens &&
+    terminal.cumulativeCacheCreationInputTokens ===
+      lastUsage.cumulativeCacheCreationInputTokens &&
+    terminal.cumulativeOutputTokens === lastUsage.cumulativeOutputTokens &&
+    terminal.estimatedCostUsdAtPeak === lastUsage.estimatedCostUsdAtPeak &&
+    terminal.budgetEnforcement === 'relay_local_guard' &&
+    JSON.stringify(terminalModels) === JSON.stringify([...models].sort())
+  );
+}
