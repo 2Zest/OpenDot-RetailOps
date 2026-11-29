@@ -346,3 +346,33 @@ Relay 边界已经批准，但缺少确切非敏感 Provider 主机和官方模�
 
 - 合成上游中断传播、取消后无新请求、同幂等键重复提交、取消终态、审计留存和临时资源清理：**合成控制验收 PASS**。
 - 真实模型取消仍 **NOT RUN / BLOCKED**；#8 保持 PARTIAL / OPEN，PR #100 不据此标 DONE，不解锁 #25。
+
+## 2026-11-29 R7：最终节点验收矩阵与范围决定
+
+### 用户批准的验收范围
+
+用户批准将 #8 验收定义为“真实模型任务证据 + 确定性合成产品控制测试”的组合。此范围接受原 DeepSeek 多步只读运行、工具错误回流、路径拒绝、Session 身份、fixture 哈希及审计/用量证据，并以 R6 合成测试验证任务 API/调度器/Relay 控制。该批准不把合成 Runner/队列/上游当成真实组件，也不宣称 Docker Agent 端到端取消已通过。
+
+### 验收矩阵
+
+| 节点                      | 证据与结果                                                                                                                                                                                                                                                                                                                                                          | 判定                                                        |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| DeepSeek 模型自主工具循环 | R4 产品入口真实任务使用 DeepSeek deepseek-flash；自主调用只读工具读取两份 fixture、读取缺失文件并接收 ENOENT、请求越权路径并接收 READ_DENIED，后续模型轮次继续完成。实际工具结果与请求链见本回执 R4。                                                                                                                                                               | PASS（真实模型）                                            |
+| Fixture 与只读数据        | R4 两份 fixture 前后 SHA-256 相同；只读模式运行记录仅有 retailops_read_file 工具调用，无 Write/Edit/Bash 工具调用。                                                                                                                                                                                                                                                 | PASS（真实运行结果）                                        |
+| 未授权写入能力            | Runtime Adapter 用例配置 allowedTools 仅含受控 Read，excludedTools 包含 Bash/Write/Edit/Task/MCP；SDK getActiveToolNames 精确等于 Read，getToolDefinition 对 write/edit/bash 返回 undefined。该证据证明未授权写工具未注册、模型不可用；没有把模型未尝试写入当作拒绝证据，也没有伪称收到一次真实写拒绝响应。原契约要求工具“不可用或被拒绝”，本项按“不可用”分支验收。 | PASS（工具注册边界；非真实写调用）                          |
+| 真实计量与审计            | R4 两个真实任务共 12 个请求，确认 usage 为输入估算 11,219、输出 2,613 Token；峰值费用估算 $0.006501300。脱敏审计在临时实例清理后仍可查询。早期缺失 usage 的历史花费保持 UNKNOWN。                                                                                                                                                                                   | PASS（R4 实际记录；费用为本地估算）                         |
+| 重复提交                  | R6 通过任务 API 重复相同 idempotency key，返回同一 runId，Runner 替身与上游只启动一次。                                                                                                                                                                                                                                                                             | PASS（合成产品控制）                                        |
+| 运行中取消                | R6 任务 API/调度器向 queue stopGroup 测试替身发取消；替身销毁客户端请求，真实 Relay 实现向合成延迟上游传播 abort。审计终态 cancelled，资源清理后审计仍可查。Runner、queue 停止操作和上游 fetch 均为测试替身。                                                                                                                                                       | PASS（合成产品控制；真实 Docker Agent 端到端未通过/未验证） |
+| 真实模型取消历史          | R4 UI 确认交互超时，运行最终 completed，故真实取消失败；预算已用尽，未重新发真实请求。                                                                                                                                                                                                                                                                              | FAIL（保留原始事实，不被合成证据覆盖）                      |
+
+### 基线和已知测试失败
+
+- 本次 git fetch 后的 origin/develop/retailops 为 49609d6f9c3a18b1c5ed023faccb76f6a2b9d987；PR #100 merge-base 与该 SHA 一致。
+- 已有完整回归在该固定集成基线的证据记录 8 个失败文件、4 项失败断言和 44 项跳过；文件为五个 Hono 导入套件（cloud-goal-admission、device-nodes、routes-personal-goals、github-goals、routes-team-overview）、browser-target-policy 锁时序、pocket-features 通知文案、brand-assets PNG/ICNS 摘要。失败及基线复现证据见 RETAIL-00B-02V 回执和 /tmp/retail-00b-02v-baseline-failure-repro.log。
+- R7 未重跑全量测试；本轮仅运行 R6 定向测试 29/29、typecheck、docs:check（294 篇）、Prettier 和 git diff --check，均退出码 0。已知全量失败保持 FAIL，不描述成全量通过。
+
+### Issue #2 完成建议与状态
+
+建议 PR #100 合并后，主控复核以上范围差异及 R01 证据，并关闭 Issue #2，说明其缺少的隔离只读真实模型运行证据已由 #8 补齐。该建议不代表 Goal、MCP、审批、Durable 或所有 Agent Runtime 能力已验收通过。当前不关闭 Issue #2。
+
+Issue #8 同步为 REVIEW，PR #100 保持 Ready for review。真实模型取消历史失败和 UNKNOWN 费用保留；未发出新的真实模型请求。只有 PR 合并后才将 #8 正式标 DONE，并按原 DAG 核对 #25 的全部硬依赖。
