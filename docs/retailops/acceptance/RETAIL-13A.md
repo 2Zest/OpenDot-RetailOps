@@ -79,3 +79,9 @@
 - 服务水平统计法、采购最小包装/数量步长、营业日提前期、容量业务定义均未由本 Issue 默认；未来如需引入须有明确政策/单位输入及独立审批。
 - #13B（GitHub Issue #36）仍处于 BACKLOG；本 PR 不解锁或启动下游。
 - 纯函数只校验必需的 evidenceIds、来源类型和单位结构，不查询证据库或认证证据内容；候选不等于可执行。后续适配器/用例必须独立核验数据快照与证据来源。
+
+## N5：PR 与交付状态
+
+- 实现提交：`4c3aeb2c92ac297784dc1f6e0793c75eef0b3c18`。
+- PR：[#101](https://github.com/2Zest/OpenDot-RetailOps/pull/101)，目标 `develop/retailops`；创建时 head 为上述实现提交。
+- PR 保持 Open，等待主控 Review；Issue #35 仍 Open，未标记 DONE。
