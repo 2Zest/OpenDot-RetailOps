@@ -2783,6 +2783,11 @@ describe('scheduled task workspace/session contract', () => {
         cumulativeInputTokens: 90,
         cumulativeOutputTokens: 12,
       });
+      expect(
+        records.every((record) => record.taskRunId === input.taskRunId),
+      ).toBe(true);
+      expect(input.sessionAgentId).toBe(`task-${input.taskRunId}`);
+      expect(input.groupFolder).toBe(GROUP_FOLDER);
     } finally {
       if (priorMode === undefined) {
         delete process.env.MINICLAW_HOST_PERMISSION_MODE;
