@@ -12,21 +12,21 @@
 - 范围协调：#8 的一次性 Relay 由 #8 唯一负责；#16 不改 Relay、网络权限、共享源码、Runtime、锁文件或测试断言。唯一候选提交路径是 docs/retailops/acceptance/RETAIL-00B-02V.md，与 #8/#17 候选代码路径无重叠。
 - WSL 环境：Node v24.22.3、npm 11.19.1；available memory 约 13 GiB；worktree 文件系统可用约 937 GiB。候选端口 43127 检查为空闲。worktree 下 data/ 与 node_modules/ 均不存在。
 - 密钥与模型出口：没有经安全注入提供给此实例的可用模型凭据/配置。只检查了环境变量是否存在，没有读取或输出其值；没有访问原 Home、既有应用数据库或密钥文件。对话文本中出现的凭据样式内容未使用、未复制、未写日志。等待轮换后的密钥通过安全 UI 注入且 #8 Relay 可用；在此之前不发起模型请求、不尝试可能计费的直连 Provider。
-- 隔离边界：src/config.ts 将 DATA_DIR 固定到 process.cwd()/data；Durable 文件目标为 data/db/durable-sessions/<sessionId>.sqlite，Session/IPC 也须位于本 worktree 自己的 data/。若后续解锁，HOME、XDG、Claude 配置和 npm cache/config 均指向 /tmp/retail-00b-02v-*；Host 只绑定 loopback。没有接触或停止现有 Docker 容器。
+- 隔离边界：src/config.ts 将 DATA_DIR 固定到 process.cwd()/data；Durable 文件目标为 data/db/durable-sessions/<sessionId>.sqlite，Session/IPC 也须位于本 worktree 自己的 data/。若后续解锁，HOME、XDG、Claude 配置和 npm cache/config 均指向 /tmp/retail-00b-02v-\*；Host 只绑定 loopback。没有接触或停止现有 Docker 容器。
 
 ### 冻结输入版本与 SHA-256
 
-| 输入 | SHA-256 |
-|---|---|
-| 基线 | a3bfec05308f2e94e52324525de7f24156883a1a |
-| #16 执行 Plan | 62bf1a3fe3d3c398537b0200fb70bb4fb78df98cde55b92be075c3b760a6d1c6 |
-| #16 契约 | fa8a49396f16116d5c533befb2bc5f12e9baf1db5f596c5a282f1faec39ca82b |
-| 总体计划 | 7b97b12141c4392a926925ae6a5673ea09d140d6b83da36e17c9db976146253e |
+| 输入                  | SHA-256                                                          |
+| --------------------- | ---------------------------------------------------------------- |
+| 基线                  | a3bfec05308f2e94e52324525de7f24156883a1a                         |
+| #16 执行 Plan         | 62bf1a3fe3d3c398537b0200fb70bb4fb78df98cde55b92be075c3b760a6d1c6 |
+| #16 契约              | fa8a49396f16116d5c533befb2bc5f12e9baf1db5f596c5a282f1faec39ca82b |
+| 总体计划              | 7b97b12141c4392a926925ae6a5673ea09d140d6b83da36e17c9db976146253e |
 | dependency-graph.json | 11f25c9d22e7986bd21c137eeb1a72ba3a3d158cae0b7238ac41e0e29fdfab86 |
-| #9 Durable 调查 | bc920f6ab7959cb57b17f5539c78a9161944dd8e5ba3f3e492783627f80c38b2 |
-| #7 隔离验收 | d81d4e5eb4c60acb0ebf747cd3089da18dee9872ff8ab6ba4ca44659049f0dd0 |
-| #7 只读运行手册 | 3922561a7753dc6e1067b6ed6faffc2c2d5442f11de9a46f1af1026ad67e401e |
-| 节点回执模板 | 04e0fe3232d895c74b47b73f81b9f7e54a93ebd4ba365b312cbe744ce46bc19f |
+| #9 Durable 调查       | bc920f6ab7959cb57b17f5539c78a9161944dd8e5ba3f3e492783627f80c38b2 |
+| #7 隔离验收           | d81d4e5eb4c60acb0ebf747cd3089da18dee9872ff8ab6ba4ca44659049f0dd0 |
+| #7 只读运行手册       | 3922561a7753dc6e1067b6ed6faffc2c2d5442f11de9a46f1af1026ad67e401e |
+| 节点回执模板          | 04e0fe3232d895c74b47b73f81b9f7e54a93ebd4ba365b312cbe744ce46bc19f |
 
 ## Node Durable 原生路径核验（静态，非运行证据）
 
@@ -44,11 +44,11 @@
 
 ## 节点三层语义判定
 
-| 对齐层 | 实际事实 | 判定 |
-|---|---|---|
-| PRD / 总体计划 | Durable 恢复仍是独立门槛；未开发业务、未扩权限 | PASS |
-| Issue / Plan | 必须真实模型 run、checkpoint、进程中断/原生恢复，并覆盖幂等、取消/失败/uncertain | BLOCKED：缺经安全注入的凭据与可用 #8 Relay |
-| N0 节点标准 | 基线、上游、输入 hash、候选文件/命令、隔离资源已固定 | PASS |
+| 对齐层         | 实际事实                                                                         | 判定                                       |
+| -------------- | -------------------------------------------------------------------------------- | ------------------------------------------ |
+| PRD / 总体计划 | Durable 恢复仍是独立门槛；未开发业务、未扩权限                                   | PASS                                       |
+| Issue / Plan   | 必须真实模型 run、checkpoint、进程中断/原生恢复，并覆盖幂等、取消/失败/uncertain | BLOCKED：缺经安全注入的凭据与可用 #8 Relay |
+| N0 节点标准    | 基线、上游、输入 hash、候选文件/命令、隔离资源已固定                             | PASS                                       |
 
 - N1：BLOCKED。没有提供给此实例的轮换密钥/模型配置，且受控 Relay 尚待 #8 可用；未启动服务或调用模型。
 - N2：NOT RUN。没有创建真实 Product Durable Session/Run；无 conversation、request、submission、task ID。
@@ -60,7 +60,7 @@
 
 ## 后续回归命令
 
-N0 提交后，仅在 /tmp/retail-00b-02v-* HOME/config/cache 下使用锁文件、忽略 lifecycle scripts 安装依赖，并跑原 fixture suite 和文档检查。fixture 仅属隔离测试，不算真实 Node Durable 通过。
+N0 提交后，仅在 /tmp/retail-00b-02v-\* HOME/config/cache 下使用锁文件、忽略 lifecycle scripts 安装依赖，并跑原 fixture suite 和文档检查。fixture 仅属隔离测试，不算真实 Node Durable 通过。
 
     npm ci --ignore-scripts --no-audit --no-fund
     npm run demo:durable-runtime
@@ -68,6 +68,7 @@ N0 提交后，仅在 /tmp/retail-00b-02v-* HOME/config/cache 下使用锁文件
     git diff --check
 
 真实 Durable 服务、真实模型、实际 Run/checkpoint/recovery 在本回执创建时均未运行。
+
 ## N0 后补充：锁定 SDK 源码与 fixture 回归
 
 以下证据在 N0 回执先提交后取得；不改变节点判定和已冻结的产品运行边界。
@@ -75,7 +76,7 @@ N0 提交后，仅在 /tmp/retail-00b-02v-* HOME/config/cache 下使用锁文件
 ### 安装与回归结果
 
 - 首次 npm ci 环境检查命令 exit 1：user/global 配置都指向 /dev/null，npm 在配置解析阶段因 double-loading config 停止，尚未安装包。随后改为独立的 /tmp 配置文件路径重试。
-- 安装命令：在本 worktree 运行 npm ci --ignore-scripts --no-audit --no-fund；HOME、npm user/global config、cache 均指向 /tmp/retail-00b-02v-*。退出码 0，803 packages / 19s；lifecycle scripts 被明确忽略，没有运行依赖安装脚本。
+- 安装命令：在本 worktree 运行 npm ci --ignore-scripts --no-audit --no-fund；HOME、npm user/global config、cache 均指向 /tmp/retail-00b-02v-\*。退出码 0，803 packages / 19s；lifecycle scripts 被明确忽略，没有运行依赖安装脚本。
 - npm 提示旧版或弃用包：rimraf@2.6.3、prebuild-install@7.1.3、inflight@1.0.6、glob@7.2.3、node-domexception@1.0.0、boolean@3.2.0、@opentelemetry/sdk-trace-base@2.5.1；另有 npm 新版本提示。未运行 audit/fund；没有升级包。
 - git diff --exit-code -- package.json package-lock.json：退出码 0，锁文件和 package.json 未变化。
 - 在同一隔离 HOME/config/cache 下运行 npm run demo:durable-runtime：退出码 0，5 个测试文件、26 项通过。
@@ -102,7 +103,6 @@ npm fixture suite 退出码 0 只证明锁定 SDK adapter 的模拟路径正常�
 - N0 commit 之后，工作树唯一已跟踪改动仍为本验收回执；node_modules 属忽略的本地依赖安装。未运行全量测试、build 或 Product Runtime。
 - N5 判定：fixture 回归和文档/差异检查通过；由于 N1 BLOCKED，真实模型/真实 Product Durable 节点不通过也未运行。N2–N4 保持 NOT RUN。
 
-
 ## 最终 Issue / PR / Project 状态回读（2026-11-28）
 
 本节为当前状态的最新回读，覆盖本回执前文较早记录的 Project #2「尚未同步 / In Progress」信息。
@@ -111,3 +111,16 @@ npm fixture suite 退出码 0 只证明锁定 SDK adapter 的模拟路径正常�
 - PR #98：保持 Open、未合并，目标分支 develop/retailops，源分支 feat/retail-00b-02v。本次回读时 PR HEAD 为 64b26b958c5fdd5eb15b4f914c87a3b8799c67d6；本次文档补充提交将成为新的 PR HEAD，提交 SHA 由该提交记录及 PR 更新后的 head 回读确认。
 - GitHub Project #2 的 #16 卡片：由 #17 owner 的认证 gh context 更新，并通过 project item-list 回读确认为 Blocked（label BLOCKED）。
 - 三处状态目前均为未完成阻塞态；此更新只补充状态回执，不改变 N1–N4 判定，不代表真实 Durable Run 或恢复验收通过。
+
+## 2026-11-29 宿主 Durable 路径增量核验
+
+在现有 #98 worktree（PR head `e0fe67c0a7aad0fb428f4545d0fa7f0bb146a56c`）继续按需只读核验，没有创建新的调查文档或运行实例。
+
+- #7 已 DONE；#9 已由 PR #74 合并并关闭，实际 merge SHA `0ce19d390a99aa3e14307b84094aba4aeeb74a59`。N0 的硬依赖已满足。
+- `MINICLAW_DURABLE_RUNTIME=true` 是 Node Durable 的必要 gate；Product Runtime 选择 `pi-durable` 后通过 `PiDurableRuntimeAdapter.open` 创建/检查 Conversation，再以 `submitInput` → 原生 `conversation.submit` 执行。恢复路径重新打开原数据库、核验产品 request receipt 与 native submission/checkpoint 后再 activate；不是普通 Pi Session 的历史重放。
+- Durable 的宿主 Provider 由已配置 provider 的 Base URL、model ID 与加密配置提供 API key。模型请求由 `productModelConfiguration` / `createProductModels` 提供的 Pi `Models` 执行；可以在隔离 Provider 配置中指定 loopback Relay URL，但固定 Base URL 本身不构成网络层出站限制。
+- 现存 #8 Relay 固定 DeepSeek Anthropic Messages endpoint，并限定请求工具；Node Durable 使用不同的宿主 Runtime/工具装配，源码中没有要求复用该容器 Relay 的调用或生命周期依赖。宿主 Node 进程也没有从本轮静态证据可确认的 default-deny 网络命名空间/出口白名单。
+- 因此 #16 可以独立进行 Provider/工具拓扑准备，无需等待 #8 整体关闭；但真实模型调用须先冻结并批准适用于宿主实例的受控出口方案。不得用 UI Provider Base URL、合成 Provider、源码参数或普通 Session 恢复冒充网络限制和 Durable 通过。
+- 本次没有访问 Provider 密钥、启动 Node Durable 服务、创建真实 Run、调用模型或中断进程。N1 仍 BLOCKED；真实 Run、原生 Checkpoint、中断及同一 Run 恢复均 NOT_RUN。Issue #16 保持 OPEN/BLOCKED；PR #98 继续作为阶段性阻塞证据，不关闭 Issue。
+
+源码依据：`src/personal-agent/product-model.ts`、`src/personal-agent/product-runtime.ts`、`src/personal-agent/durable-runtime.ts`、`src/personal-agent/durable-main.ts`。此次结论范围仅限代码路径；网络强制行为和真实恢复仍需运行时证据。
