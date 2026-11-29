@@ -25,6 +25,11 @@ import {
   type RuntimePermissionMode,
 } from './readonly-validation-policy.js';
 import {
+  startReadonlyValidationModelRelay,
+  type ReadonlyValidationRelayLease,
+} from './readonly-validation-model-relay.js';
+import { persistReadonlyValidationAudit } from './readonly-validation-audit.js';
+import {
   checkContainerImage,
   containerStartupError,
 } from './container-image.js';
@@ -1861,6 +1866,8 @@ export async function runContainerAgent(
   );
   const selectedProfileId = poolResult?.profileId ?? null;
   const resolvedProvider = poolResult?.resolved;
+  let readonlyRelay: ReadonlyValidationRelayLease | undefined;
+  let readonlyRelayTerminalResult: ContainerOutput | undefined;
   const modelSelectionPinned = !!(
     input.agentProfile?.modelConfigId ?? getDefaultProviderId()
   );
@@ -1905,6 +1912,46 @@ export async function runContainerAgent(
     workspaceMemoryMutationSigningSecret = capability.signingSecret;
   }
   try {
+    let runnerResolvedProvider = resolvedProvider;
+    if (permissionMode === 'readonly_validation') {
+      const relaySetting = process.env.MINICLAW_READONLY_VALIDATION_MODEL_RELAY;
+      if (
+        relaySetting !== undefined &&
+        relaySetting !== 'true' &&
+        relaySetting !== 'false'
+      ) {
+        throw new Error(
+          'MINICLAW_READONLY_VALIDATION_MODEL_RELAY must be true or false',
+        );
+      }
+      const configuredBaseUrl = resolvedProvider?.config.anthropicBaseUrl || '';
+      let configuredHost = '';
+      try {
+        configuredHost = new URL(configuredBaseUrl).hostname.toLowerCase();
+      } catch {
+        /* Missing or malformed Provider config is handled by existing checks. */
+      }
+      if (relaySetting === 'true') {
+        if (!resolvedProvider || !input.taskRunId) {
+          throw new Error(
+            'readonly_validation Relay requires a pinned Provider and taskRunId',
+          );
+        }
+        readonlyRelay = await startReadonlyValidationModelRelay({
+          config: resolvedProvider.config,
+          dataDir: DATA_DIR,
+          projectRoot: process.cwd(),
+          taskRunId: input.taskRunId,
+          internalNetwork: resolveReadonlyValidationNetworkName(),
+          runnerImage: CONTAINER_IMAGE,
+        });
+        runnerResolvedProvider = readonlyRelay.runnerProvider;
+      } else if (configuredHost === 'api.deepseek.com') {
+        throw new Error(
+          'DeepSeek is refused in readonly_validation unless the task-scoped Relay is explicitly enabled',
+        );
+      }
+    }
     const isAdminHome = !!input.isAdminHome;
     // Per-user skills: always mount if the group has an owner
     const shouldMountUserSkills = !!group.created_by;
@@ -1915,7 +1962,7 @@ export async function runContainerAgent(
       sessionAgentId,
       permissionMode === 'readonly_validation' ? undefined : ownerHomeFolder,
       input.taskRunId,
-      resolvedProvider,
+      runnerResolvedProvider,
       input.agentId,
       input.agentProfile,
       input.channelContext,
@@ -1969,7 +2016,6 @@ export async function runContainerAgent(
           )
         : path.join(GROUPS_DIR, group.folder, 'logs');
     fs.mkdirSync(logsDir, { recursive: true });
-
     const result = await new Promise<ContainerOutput>((resolve) => {
       const container = spawn('docker', containerArgs, {
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -2343,6 +2389,7 @@ export async function runContainerAgent(
         });
       });
     });
+    readonlyRelayTerminalResult = result;
 
     // ─── Provider Pool health reporting ───
     if (selectedProfileId) {
@@ -2385,6 +2432,46 @@ export async function runContainerAgent(
 
     return result;
   } finally {
+    let relayCleanupFailed = false;
+    if (readonlyRelay) {
+      try {
+        const { audit, cleanupErrors } = await readonlyRelay.dispose();
+        const terminalState = audit.some(
+          (record) =>
+            record.event === 'blocked' && record.reason === 'client_cancelled',
+        )
+          ? 'cancelled'
+          : readonlyRelayTerminalResult?.providerFailure ||
+              readonlyRelayTerminalResult?.status === 'error'
+            ? 'failed'
+            : readonlyRelayTerminalResult?.status === 'success'
+              ? 'completed'
+              : 'uncertain';
+        const auditPath = persistReadonlyValidationAudit({
+          dataDir: DATA_DIR,
+          taskRunId: input.taskRunId!,
+          events: audit,
+          terminalState,
+        });
+        logger.info(
+          { taskRunId: input.taskRunId, auditPath, relayEvents: audit.length },
+          'Persisted readonly_validation Relay audit',
+        );
+        if (cleanupErrors.length > 0) {
+          logger.error(
+            { taskRunId: input.taskRunId, cleanupErrors },
+            'readonly_validation Relay cleanup did not complete',
+          );
+          relayCleanupFailed = true;
+        }
+      } catch {
+        logger.error(
+          { taskRunId: input.taskRunId },
+          'readonly_validation Relay cleanup or audit persistence failed',
+        );
+        relayCleanupFailed = true;
+      }
+    }
     if (workspaceMemoryRunnerInstanceId) {
       revokeWorkspaceMemoryWriteCapability(
         workspaceMemoryCapabilityScope,
@@ -2402,6 +2489,11 @@ export async function runContainerAgent(
     // Guarantee session release even if buildVolumeMounts/spawn throws
     if (selectedProfileId) {
       providerPool.releaseSession(selectedProfileId);
+    }
+    if (relayCleanupFailed) {
+      throw new Error(
+        'readonly_validation Relay cleanup or audit persistence failed',
+      );
     }
   }
 }
