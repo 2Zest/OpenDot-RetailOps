@@ -57,3 +57,14 @@ Runtime 集成完成后：
 ## 禁止的扩展
 
 不提供任意 SQL、Bash、MCP 通配符授权、采购/调价执行工具；不关闭通用 MCP 审批；不新增业务表、依赖或第二套 Runtime；不提前实现 #27。下游 #27 继续等待原 DAG。
+
+
+## 包级工具实现与阶段验收（2026-11-29）
+
+- 新增 `apps/retailops/src/agent-tools/retailops-read-tools.ts`，定义四个明确工具：`retailops_get_product`、`retailops_get_batch`、`retailops_estimate_demand`、`retailops_measure_markdown`。没有 SQL、Shell、MCP 写入、采购、调价执行能力。
+- 商品、批次和政策访问都要求宿主提供显式授权回调；历史查询再由宿主 store allowlist 限定。日期由宿主提供可信 `asOf`；工具拒绝额外输入字段、超长 ID、跨店查询及越界窗口。
+- FreshRetailNet 只固定到已批准 revision 的 train split，最大 366 日来源窗、目标窗默认最多 31 日；缺日期不补零，返回实际样本覆盖、缺失日期、固定快照摘要及所选记录子集数量。明确销售额是供应方归一化值，不代表实体数量。
+- 临期测算仅接受宿主注入的可信快照解析器，模型不能传入价格、成本、库存、政策阈值或预测数量；结果强制标记需业务审批且没有执行权。当前现有 RetailOps 数据模型没有可信商品价格/成本来源，因此未配置解析器时返回 `DATA_SOURCE_UNAVAILABLE`，不造数。
+- 新增 fixture 与 15 项工具边界测试，覆盖授权拒绝、schema/注入输入、固定训练来源、完整及缺失窗口、摘要语义、取消、超时和测算缺源。
+- 验证：`npm --prefix apps/retailops run typecheck` 退出码 0；`npm --prefix apps/retailops run build` 退出码 0；`npm --prefix apps/retailops test` 退出码 0，20 个测试文件 / 200 项通过。仅按包内 lockfile 执行 `npm ci --prefix apps/retailops --no-audit --no-fund`；无依赖或 lockfile 变更。
+- 当前仍未接入 `src/personal-agent/product-runtime.ts`，没有产品 API、模型自主工具调用或 Agent Trace 验收；PR #98 仍占用唯一共享 Runtime 集成路径。本阶段仅记为包级节点 PASS，不代表 Issue #25 完成。
