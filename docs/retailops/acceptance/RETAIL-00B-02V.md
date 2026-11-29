@@ -267,7 +267,6 @@ npm fixture suite 退出码 0 只证明锁定 SDK adapter 的模拟路径正常�
 - 确定性中断点、无在途预算调用、同一 Durable Run 原生恢复、已完成只读工具不重放、预算不重置：**合成验收 PASS**。
 - 真实模型同一 Run 恢复、真实 usage/费用及取消/失败运行状态：仍 **NOT RUN / BLOCKED**。Issue #16、PR #98 保持 OPEN；历史 uncertain 账本保留，不据此关闭 Issue 或解锁 #18。
 
-
 ## 2026-11-29 R7 最终收口进展
 
 ### 已完成的确定性验收
@@ -286,14 +285,12 @@ npm fixture suite 退出码 0 只证明锁定 SDK adapter 的模拟路径正常�
 - 剩余真实验收需要独立空数据实例及独立授权预算账本；Provider 需由用户在该实例安全 UI 配置。真实调用仍限制为 DeepSeek https://api.deepseek.com/anthropic / deepseek-flash，最多 12 次上游请求、20,000 输入 Token 估算、4,000 输出 Token、零自动重试；该限额为本地保护而非供应商强制保证。旧 uncertain 记录不得计作未使用额度。
 - Issue #16 保持 OPEN / BLOCKED；PR #98 仅更新阶段证据，不标 DONE，不解锁 #18。真实同一任务恢复、真实重复/取消/失败及不确定用量状态尚未通过。
 
-
 ### R7 独立真实恢复实例准备
 
 - 在独立 detached worktree /home/szz_user/projects/OpenDot-RetailOps-00B-02V-R7-REAL 以代码提交 5b69e262c42219ca81e595ad12b444d7a2945379 创建全新运行目录。与旧 39477 实例的 SQLite、Session、HOME、XDG、fixture、日志及预算账本分离；旧目录未复制。
 - 专用服务以 NODE_ENV=development、MINICLAW_DURABLE_RUNTIME=true、readonly_fixture、独立 IPC 子进程运行，只绑定 127.0.0.1:39479；/ 与 /api/health 均 HTTP 200。前端按 web lockfile 安装后 build 成功，所有自动生成的受跟踪图标文件已恢复为该提交版本；依赖及 lockfile 未修改。
 - 初始 fixture 仅为两个非敏感文本文件，SHA-256：A 256945cafc8220044a458ff163e3454d4e15a215bc29fc97c7dd8c62cf81374a，B 680cfa2217e39039fa146ef8cd759b2575369d1cee955774435e674d27fbf81c。
 - 新实例尚未创建管理员、配置 Provider 或 Session；没有真实模型请求。等待用户通过 http://127.0.0.1:39479/setup 初始化专属账号，并在该实例设置页配置轮换后的 DeepSeek key。不得将 Key 发到聊天或写入环境变量；设置完成前不会启动模型任务。
-
 
 ### R8 真实模型同一 Durable 任务恢复尝试（2026-11-29）
 
@@ -305,15 +302,61 @@ npm fixture suite 退出码 0 只证明锁定 SDK adapter 的模拟路径正常�
 - 恢复请求终止于 MODEL_ACCOUNTING_UNCERTAIN。实例预算现为 2 条：1 confirmed、1 uncertain；第二条 model deepseek-flash，估算输入 1,681、预留输出 256、实际 usage 缺失。具体上游状态/响应未被当前运行证据记录；不能确认第二次响应成功或实际费用。不得把它当成零费用，也不得重置账本或重试。
 - Native Task 17 最终 terminal/error，Submission 9 unanswered；同一原生身份得到恢复尝试，但没有达到 completed。没有工具副作用；两项只读结果各保留一次。
 
-| 验收点 | 结果 |
-| --- | --- |
-| 真实模型自主读取两份专用 fixture | PASS（首个响应与工具回流已提交） |
-| Native checkpoint 提交与预约前同步屏障 | PASS |
-| 无预算调用在途后中断专属进程 | PASS |
-| 复用原 SQLite/Conversation/Submission/Task 并触发原恢复流程 | PASS（恢复被执行，但未成功完成） |
-| 恢复至 completed | FAIL：MODEL_ACCOUNTING_UNCERTAIN |
-| 已提交读取未重复、fixture SHA 不变 | PASS |
-| 预算账本连续且不重置 | PASS；1 confirmed + 1 uncertain，后续请求 fail-closed |
-| 本次真实费用 | UNKNOWN；首个 SDK cost=0 不作为零费用证据，第二条无 usage |
+| 验收点                                                      | 结果                                                      |
+| ----------------------------------------------------------- | --------------------------------------------------------- |
+| 真实模型自主读取两份专用 fixture                            | PASS（首个响应与工具回流已提交）                          |
+| Native checkpoint 提交与预约前同步屏障                      | PASS                                                      |
+| 无预算调用在途后中断专属进程                                | PASS                                                      |
+| 复用原 SQLite/Conversation/Submission/Task 并触发原恢复流程 | PASS（恢复被执行，但未成功完成）                          |
+| 恢复至 completed                                            | FAIL：MODEL_ACCOUNTING_UNCERTAIN                          |
+| 已提交读取未重复、fixture SHA 不变                          | PASS                                                      |
+| 预算账本连续且不重置                                        | PASS；1 confirmed + 1 uncertain，后续请求 fail-closed     |
+| 本次真实费用                                                | UNKNOWN；首个 SDK cost=0 不作为零费用证据，第二条无 usage |
 
 结论：R8 取得真实 checkpoint 与同一 Task 恢复尝试证据，但真实成功恢复验收仍 BLOCKED。旧 R5 uncertain 账本完整保留；R8 新实例的 uncertain 条目亦保留。没有执行额外真实模型请求，没有修改业务源码或 checkpoint 内容。Issue #16 继续 OPEN/BLOCKED，不解锁 #18。
+
+## 2026-11-30 R9：计量不确定原因诊断增量
+
+### 对历史 R8 结果的判断
+
+- R8 的第二次真实请求已有证据表明 Provider usage 缺失，实例账本因此写入 uncertain 并阻止后续请求。该账本保留，不删除、不重置；未知用量与费用继续记为 UNKNOWN。
+- 旧运行没有保留原始脱敏事件类别、完整 usage 字段状态或可关联的上游诊断；因此无法再判断 usage 缺失究竟来自 Provider 错误响应、SSE 中断、超时或计量/账本异常。不能将本轮合成诊断反推为旧请求根因。
+- 普通调用与恢复调用使用相同的 meteredModelApi 及 Durable 验证预算入口。恢复上下文会包含先前消息和已完成工具结果，故本地输入 Token 估算可能不同；现存 R8 数值未显示其触发输入预算上限，不能证明上下文差异导致本次不确定。
+
+### 脱敏诊断与 fail-closed 验证
+
+- Pi 锁定 Anthropic Messages 解析器会在 SSE event:error 时抛出 Provider 事件数据，而不会把它交给常规 Provider 事件回调。计量层现在只旁路识别 event:error 行，继续原样传递响应流；不持久化事件正文、请求正文、API Key 或 Token。
+- 专属实例预算账本只保存请求状态、有限诊断码、时间、Session ID 和 Model ID。增加 Provider 错误、网络/超时、调用方取消、流中断、usage 缺失/非法、预算超限、账本锁/读取/写入/完整性失败等分类。无法完成持久化时仍 fail-closed。
+- 合成 Anthropic SSE 使用锁定 SDK 的真实解析器和独立临时账本，覆盖 message_start 输入/缓存与 message_delta 输出计量、HTTP 503、HTTP 200 的 SSE event:error、截断流、缺失及非法 usage；不触达外部 Provider，不产生真实费用。
+- 定向测试命令：npm test -- --run tests/metered-model-api-anthropic-diagnostics.test.ts tests/durable-validation-budget.test.ts tests/product-model-metering.test.ts，3 个文件、24/24 通过，退出码 0。
+- npm run typecheck、npm run docs:check（295 篇 Markdown）、git diff --check 均退出码 0。
+
+### R9 判定与剩余阻塞
+
+- 合成异常分类和预算拒绝：PASS。
+- 历史 R8 第二次请求根因细分：UNKNOWN / 无法恢复；现有 R8 账本未保存足以区分 Provider 错误与传输中断的证据。
+- 新真实模型请求、真实 Node Durable 同一 Task 恢复：NOT RUN / BLOCKED。没有重试真实请求，也未创建新实例或清空账本。
+- Issue #16 继续 OPEN / BLOCKED；本增量不标 DONE，也不解锁 #18。
+
+## 2026-11-30 R9：计量不确定原因诊断增量
+
+### 对历史 R8 结果的判断
+
+- R8 的第二次真实请求已有证据表明 Provider usage 缺失，实例账本因此写入 uncertain 并阻止后续请求。该账本保留，不删除、不重置；未知用量与费用继续记为 UNKNOWN。
+- 旧运行没有保留原始脱敏事件类别、完整 usage 字段状态或可关联的上游诊断；因此无法再判断 usage 缺失究竟来自 Provider 错误响应、SSE 中断、超时或计量/账本异常。不能将本轮合成诊断反推为旧请求根因。
+- 普通调用与恢复调用使用相同的 meteredModelApi 及 Durable 验证预算入口。恢复上下文会包含先前消息和已完成工具结果，故本地输入 Token 估算可能不同；现存 R8 数值未显示其触发输入预算上限，不能证明上下文差异导致本次不确定。
+
+### 脱敏诊断与 fail-closed 验证
+
+- 锁定 Pi SDK 的 Anthropic Messages 解析器会在 SSE event:error 时抛出 Provider 事件数据，而不会把它交给常规 Provider 事件回调。计量层现在只旁路识别 event:error 行并继续原样传递响应流；不持久化事件正文、请求正文、API Key 或 Token。
+- 专属实例预算账本只保存请求状态、有限诊断码、时间、Session ID 和 Model ID。分类涵盖 Provider 错误、网络错误、超时、调用方取消、流中断、usage 缺失/非法、预算超限、账本锁/读取/写入/完整性失败；读写模拟故障确认诊断不泄露文件路径。异常仍保持 fail-closed。
+- 合成 Anthropic SSE 使用锁定 SDK 的真实解析器和独立临时账本，覆盖 message_start 输入/缓存与 message_delta 输出计量、HTTP 503、HTTP 200 的 SSE event:error、截断流、缺失及非法 usage；不触达外部 Provider，不产生真实费用。预算测试覆盖输出预约超限、请求额度、锁冲突及账本完整性拒绝。
+- 定向测试命令：npm test -- --run tests/metered-model-api-anthropic-diagnostics.test.ts tests/durable-validation-budget.test.ts tests/product-model-metering.test.ts，3 个文件、24/24 通过，退出码 0。
+- npm run typecheck、npm run docs:check（295 篇 Markdown）、git diff --check 均退出码 0。
+
+### R9 判定与剩余阻塞
+
+- 合成异常分类和预算拒绝：PASS。
+- 历史 R8 第二次请求根因细分：UNKNOWN / 无法恢复；现有 R8 账本未保存足以区分 Provider 错误与传输中断的证据。
+- 新真实模型请求、真实 Node Durable 同一 Task 恢复：NOT RUN / BLOCKED。没有重试真实请求，也未创建新实例或清空账本。
+- Issue #16 继续 OPEN / BLOCKED；本增量不标 DONE，也不解锁 #18。

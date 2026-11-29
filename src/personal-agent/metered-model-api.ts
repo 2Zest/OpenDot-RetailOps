@@ -25,6 +25,45 @@ const NETWORK_CODES = new Set([
   'DEPTH_ZERO_SELF_SIGNED_CERT',
   'CERT_HAS_EXPIRED',
 ]);
+function observeAnthropicErrorEvents(
+  response: Response,
+  onProviderError: () => void,
+): Response {
+  if (!response.body) return response;
+  const decoder = new TextDecoder();
+  let pending = '';
+  const inspectLine = (line: string) => {
+    if (line.endsWith('\r')) line = line.slice(0, -1);
+    if (line.startsWith('event:') && line.slice(6).trim() === 'error')
+      onProviderError();
+  };
+  const body = response.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        pending += decoder.decode(chunk, { stream: true });
+        let newline = pending.indexOf('\n');
+        while (newline >= 0) {
+          inspectLine(pending.slice(0, newline));
+          pending = pending.slice(newline + 1);
+          newline = pending.indexOf('\n');
+        }
+        // SSE event headers are short. Do not buffer an unbounded malformed line.
+        if (pending.length > 128) pending = pending.slice(-128);
+        controller.enqueue(chunk);
+      },
+      flush() {
+        pending += decoder.decode();
+        inspectLine(pending);
+      },
+    }),
+  );
+  return new Response(body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
 function networkCode(error: unknown): string | undefined {
   let current = error;
   for (
@@ -43,9 +82,27 @@ function networkCode(error: unknown): string | undefined {
   }
 }
 
+export type ModelRequestDiagnosticCode =
+  | 'provider_error'
+  | 'network_error'
+  | 'timeout'
+  | 'stream_interrupted'
+  | 'caller_cancelled'
+  | 'usage_missing'
+  | 'usage_invalid'
+  | 'budget_exceeded'
+  | 'ledger_lock_conflict'
+  | 'ledger_read_failure'
+  | 'ledger_write_failure'
+  | 'ledger_integrity_failure'
+  | 'reservation_failure'
+  | 'settlement_failure';
+export type ModelRequestUsageEvidence = 'complete' | 'missing' | 'invalid';
 export type ModelRequestResult = {
   kind: 'done' | 'error' | 'aborted';
   usage?: AssistantMessage['usage'];
+  usageEvidence?: ModelRequestUsageEvidence;
+  diagnosticCodes?: ModelRequestDiagnosticCode[];
 };
 export type ModelRequestInfo = {
   signal?: AbortSignal;
@@ -127,7 +184,20 @@ export function meteredModelApi(
           (deviceImages?.byteBudget(context) ?? 0),
       });
     } catch (error) {
-      report((value) => value.finished?.({ kind: 'error' }, Date.now(), false));
+      const code = (error as { code?: unknown })?.code;
+      const diagnosticCodes: ModelRequestDiagnosticCode[] = [
+        code === 'budget_exceeded'
+          ? 'budget_exceeded'
+          : code === 'ledger_lock_conflict' ||
+              code === 'ledger_read_failure' ||
+              code === 'ledger_write_failure' ||
+              code === 'ledger_integrity_failure'
+            ? code
+            : 'reservation_failure',
+      ];
+      report((value) =>
+        value.finished?.({ kind: 'error', diagnosticCodes }, Date.now(), false),
+      );
       throw error;
     }
     const output = new AssistantMessageEventStream();
@@ -142,6 +212,68 @@ export function meteredModelApi(
     let cancel: (() => void) | undefined;
     let requestStarted = false;
     let firstVisibleOutput = false;
+    let providerSentError = false;
+    let providerHttpStatus: number | undefined;
+    const anthropicUsage = {
+      messageStartSeen: false,
+      inputTokensSeen: false,
+      outputTokensSeen: false,
+      invalid: false,
+    };
+    const captureAnthropicUsage = (data: unknown) => {
+      if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+      const event = data as Record<string, unknown>;
+      const readUsage = (usage: unknown, field: string): number | undefined => {
+        if (!usage || typeof usage !== 'object' || Array.isArray(usage))
+          return undefined;
+        const value = (usage as Record<string, unknown>)[field];
+        if (value === undefined || value === null) return undefined;
+        if (
+          typeof value !== 'number' ||
+          !Number.isSafeInteger(value) ||
+          value < 0
+        ) {
+          anthropicUsage.invalid = true;
+          return undefined;
+        }
+        return value;
+      };
+      if (event.type === 'error') {
+        providerSentError = true;
+      } else if (event.type === 'message_start') {
+        anthropicUsage.messageStartSeen = true;
+        const message = event.message;
+        const usage =
+          message && typeof message === 'object'
+            ? (message as Record<string, unknown>).usage
+            : undefined;
+        const input = readUsage(usage, 'input_tokens');
+        anthropicUsage.inputTokensSeen = input !== undefined;
+        for (const field of [
+          'cache_read_input_tokens',
+          'cache_creation_input_tokens',
+        ])
+          readUsage(usage, field);
+      } else if (event.type === 'message_delta') {
+        const usage = event.usage;
+        const output = readUsage(usage, 'output_tokens');
+        anthropicUsage.outputTokensSeen = output !== undefined;
+        for (const field of [
+          'input_tokens',
+          'cache_read_input_tokens',
+          'cache_creation_input_tokens',
+        ])
+          readUsage(usage, field);
+      }
+    };
+    const anthropicUsageEvidence = (): 'complete' | 'missing' | 'invalid' => {
+      if (anthropicUsage.invalid) return 'invalid';
+      return anthropicUsage.messageStartSeen &&
+        anthropicUsage.inputTokensSeen &&
+        anthropicUsage.outputTokensSeen
+        ? 'complete'
+        : 'missing';
+    };
     let observedFinished = false;
     const finishObservation = (result: ModelRequestResult) => {
       if (observedFinished) return;
@@ -156,7 +288,18 @@ export function meteredModelApi(
         finishObservation(result);
       } catch (error) {
         accountingFailed = true;
-        finishObservation({ kind: 'error' });
+        const code = (error as { code?: unknown })?.code;
+        finishObservation({
+          kind: 'error',
+          diagnosticCodes: [
+            code === 'ledger_lock_conflict' ||
+            code === 'ledger_read_failure' ||
+            code === 'ledger_write_failure' ||
+            code === 'ledger_integrity_failure'
+              ? code
+              : 'settlement_failure',
+          ],
+        });
         throw error;
       }
     };
@@ -173,7 +316,18 @@ export function meteredModelApi(
         report((value) => value.providerRequestStarted?.(Date.now()));
       }
       try {
-        return await requestFetch(...args);
+        const response = await requestFetch(...args);
+        providerHttpStatus = response.status;
+        const contentType =
+          response.headers.get('content-type')?.toLowerCase() ?? '';
+        if (
+          model.api === 'anthropic-messages' &&
+          contentType.includes('text/event-stream')
+        )
+          return observeAnthropicErrorEvents(response, () => {
+            providerSentError = true;
+          });
+        return response;
       } catch (error) {
         failureCode = networkCode(error);
         throw error;
@@ -185,14 +339,42 @@ export function meteredModelApi(
       options.timeoutMs > 0
         ? Math.min(options.timeoutMs, PRODUCT_MODEL_REQUEST_TIMEOUT_MS)
         : PRODUCT_MODEL_REQUEST_TIMEOUT_MS;
-    const fail = (reason: 'error' | 'aborted', message: string) => {
+    const fail = (
+      reason: 'error' | 'aborted',
+      message: string,
+      diagnosticCodes?: ModelRequestDiagnosticCode[],
+    ) => {
       if (finished) return;
+      const codes =
+        diagnosticCodes ??
+        (reason === 'aborted'
+          ? ['caller_cancelled' as const]
+          : failureCode
+            ? ['network_error' as const]
+            : ['provider_error' as const]);
+      const evidence =
+        model.api === 'anthropic-messages' && requestStarted
+          ? anthropicUsageEvidence()
+          : undefined;
+      const settledCodes = [...codes];
+      if (evidence === 'missing') settledCodes.push('usage_missing');
+      if (evidence === 'invalid') settledCodes.push('usage_invalid');
       try {
-        settle({ kind: reason, usage: partial?.usage });
+        settle({
+          kind: reason,
+          usage: partial?.usage,
+          usageEvidence: evidence,
+          diagnosticCodes: settledCodes,
+        });
       } catch (error) {
         message = admissionCode(error, 'MODEL_ACCOUNTING_UNCERTAIN');
       }
-      finishObservation({ kind: reason, usage: partial?.usage });
+      finishObservation({
+        kind: reason,
+        usage: partial?.usage,
+        usageEvidence: evidence,
+        diagnosticCodes: settledCodes,
+      });
       finished = true;
       clearTimeout(timer);
       if (cancel) options?.signal?.removeEventListener('abort', cancel);
@@ -261,18 +443,24 @@ export function meteredModelApi(
           options?.signal?.aborted
             ? 'MODEL_REQUEST_CANCELLED'
             : 'MODEL_REQUEST_TIMEOUT',
+          [options?.signal?.aborted ? 'caller_cancelled' : 'timeout'],
         );
       }, timeoutMs);
       timer.unref?.();
       cancel = () => {
         deadline.abort(new Error('MODEL_REQUEST_CANCELLED'));
-        fail('aborted', 'MODEL_REQUEST_CANCELLED');
+        fail('aborted', 'MODEL_REQUEST_CANCELLED', ['caller_cancelled']);
       };
       options?.signal?.addEventListener('abort', cancel, { once: true });
       let source: AssistantMessageEventStream;
       try {
+        const existingProviderEvent = options?.onProviderStreamEvent;
         source = api[method](model, requestContext, {
           ...options,
+          onProviderStreamEvent: async (data, providerModel) => {
+            if (model.api === 'anthropic-messages') captureAnthropicUsage(data);
+            await existingProviderEvent?.(data, providerModel);
+          },
           fetch,
           timeoutMs,
           maxRetries: 0,
@@ -283,7 +471,10 @@ export function meteredModelApi(
         report((value) => value.dispatched?.(Date.now()));
       } catch (error) {
         clearTimeout(timer);
-        settle({ kind: 'error' });
+        settle({
+          kind: 'error',
+          diagnosticCodes: ['provider_error'],
+        });
         throw error;
       }
       void (async () => {
@@ -296,12 +487,61 @@ export function meteredModelApi(
               report((value) => value.firstVisibleOutput?.(Date.now()));
             }
             if (event.type === 'done') {
-              settle({ kind: 'done', usage: event.message.usage });
+              const evidence =
+                model.api === 'anthropic-messages' && requestStarted
+                  ? anthropicUsageEvidence()
+                  : undefined;
+              if (evidence && evidence !== 'complete') {
+                const codes: ModelRequestDiagnosticCode[] = [
+                  evidence === 'invalid' ? 'usage_invalid' : 'usage_missing',
+                ];
+                settle({
+                  kind: 'error',
+                  usage: event.message.usage,
+                  usageEvidence: evidence,
+                  diagnosticCodes: codes,
+                });
+                fail(
+                  'error',
+                  evidence === 'invalid'
+                    ? 'MODEL_USAGE_INVALID'
+                    : 'MODEL_USAGE_MISSING',
+                  codes,
+                );
+                continue;
+              }
+              settle({
+                kind: 'done',
+                usage: event.message.usage,
+                usageEvidence: evidence,
+              });
               finished = true;
             } else if (event.type === 'error') {
+              const reason = event.reason === 'aborted' ? 'aborted' : 'error';
+              const codes: ModelRequestDiagnosticCode[] =
+                reason === 'aborted'
+                  ? options?.signal?.aborted
+                    ? ['caller_cancelled']
+                    : ['timeout']
+                  : failureCode
+                    ? ['network_error']
+                    : providerHttpStatus !== undefined &&
+                        providerHttpStatus >= 400
+                      ? ['provider_error']
+                      : providerSentError
+                        ? ['provider_error']
+                        : ['stream_interrupted'];
+              const evidence =
+                model.api === 'anthropic-messages' && requestStarted
+                  ? anthropicUsageEvidence()
+                  : undefined;
+              if (evidence === 'missing') codes.push('usage_missing');
+              if (evidence === 'invalid') codes.push('usage_invalid');
               settle({
-                kind: event.reason === 'aborted' ? 'aborted' : 'error',
+                kind: reason,
                 usage: event.error.usage,
+                usageEvidence: evidence,
+                diagnosticCodes: codes,
               });
               finished = true;
             }
@@ -335,6 +575,8 @@ export function meteredModelApi(
             );
           }
         } catch (error) {
+          const anthropicProviderError =
+            model.api === 'anthropic-messages' && providerSentError;
           fail(
             options?.signal?.aborted ? 'aborted' : 'error',
             admissionCode(
@@ -343,12 +585,30 @@ export function meteredModelApi(
                 ? 'MODEL_ACCOUNTING_UNCERTAIN'
                 : 'MODEL_PROVIDER_STREAM_ERROR',
             ),
+            [
+              options?.signal?.aborted
+                ? 'caller_cancelled'
+                : deadline.signal.aborted
+                  ? 'timeout'
+                  : failureCode
+                    ? 'network_error'
+                    : anthropicProviderError
+                      ? 'provider_error'
+                      : 'stream_interrupted',
+            ],
           );
         } finally {
           if (!finished)
             fail(
               options?.signal?.aborted ? 'aborted' : 'error',
               'MODEL_PROVIDER_STREAM_ENDED',
+              [
+                options?.signal?.aborted
+                  ? 'caller_cancelled'
+                  : deadline.signal.aborted
+                    ? 'timeout'
+                    : 'stream_interrupted',
+              ],
             );
           clearTimeout(timer);
           if (cancel) options?.signal?.removeEventListener('abort', cancel);
@@ -368,7 +628,10 @@ export function meteredModelApi(
         begin(admission);
       } catch (error) {
         clearTimeout(timer);
-        settle({ kind: 'error' });
+        settle({
+          kind: 'error',
+          diagnosticCodes: ['provider_error'],
+        });
         throw error;
       }
     }

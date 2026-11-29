@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   readDurableValidationBudget,
   reserveDurableValidationModelRequest,
@@ -119,6 +119,177 @@ describe('Node Durable validation model budget ledger', () => {
     });
     expect(() => reserve(storeDir)).toThrow(
       'DURABLE_VALIDATION_USAGE_UNCERTAIN',
+    );
+  });
+
+  it('persists compact usage-missing and invalid-usage diagnostics without weakening fail-closed settlement', () => {
+    const missing = makeStore();
+    const missingCall = reserve(missing.storeDir);
+    missingCall.dispatch();
+    expect(() =>
+      missingCall.settle({
+        kind: 'done',
+        usage: usage(220, 31),
+        usageEvidence: 'missing',
+        diagnosticCodes: ['usage_missing'],
+      }),
+    ).toThrow('DURABLE_VALIDATION_USAGE_UNCERTAIN');
+    const missingLedger = readDurableValidationBudget({
+      storeDir: missing.storeDir,
+      configFingerprint,
+    });
+    expect(missingLedger.calls[0]).toMatchObject({
+      state: 'uncertain',
+      diagnosticCodes: ['usage_missing'],
+    });
+    expect(missingLedger.diagnostics).toMatchObject([
+      { sessionId, modelId: 'fixture-model', code: 'usage_missing' },
+    ]);
+
+    const invalid = makeStore();
+    const invalidCall = reserve(invalid.storeDir);
+    invalidCall.dispatch();
+    expect(() =>
+      invalidCall.settle({
+        kind: 'done',
+        usage: { ...usage(220, 31), output: -1 } as any,
+        usageEvidence: 'invalid',
+        diagnosticCodes: ['usage_invalid'],
+      }),
+    ).toThrow('DURABLE_VALIDATION_USAGE_UNCERTAIN');
+    const invalidLedger = readDurableValidationBudget({
+      storeDir: invalid.storeDir,
+      configFingerprint,
+    });
+    expect(invalidLedger.calls[0]).toMatchObject({
+      state: 'uncertain',
+      diagnosticCodes: ['usage_invalid'],
+    });
+    expect(invalidLedger.calls[0].usage).toBeUndefined();
+  });
+
+  it('classifies provider failure and output reservation exceedance in the durable ledger', () => {
+    const provider = makeStore();
+    const failed = reserve(provider.storeDir);
+    failed.dispatch();
+    expect(() =>
+      failed.settle({
+        kind: 'error',
+        usage: usage(120, 12),
+        diagnosticCodes: ['provider_error'],
+      }),
+    ).toThrow('DURABLE_VALIDATION_USAGE_UNCERTAIN');
+    expect(
+      readDurableValidationBudget({
+        storeDir: provider.storeDir,
+        configFingerprint,
+      }).calls[0].diagnosticCodes,
+    ).toContain('provider_error');
+
+    const exceeded = makeStore();
+    const tooMany = reserve(exceeded.storeDir);
+    tooMany.dispatch();
+    expect(() =>
+      tooMany.settle({ kind: 'done', usage: usage(220, 257) }),
+    ).toThrow('DURABLE_VALIDATION_USAGE_UNCERTAIN');
+    const ledger = readDurableValidationBudget({
+      storeDir: exceeded.storeDir,
+      configFingerprint,
+    });
+    expect(ledger.calls[0].diagnosticCodes).toContain('budget_exceeded');
+  });
+
+  it('reports lock conflict and corrupt ledger as redacted diagnostic codes', () => {
+    const locked = makeStore();
+    const directory = path.join(
+      locked.storeDir,
+      'retailops',
+      '00b-02v',
+      'model-budgets',
+    );
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(directory, 'instance.lock'), '', {
+      mode: 0o600,
+    });
+    expect(() => reserve(locked.storeDir)).toThrow(
+      expect.objectContaining({ code: 'ledger_lock_conflict' }),
+    );
+
+    const corrupt = makeStore();
+    const corruptDir = path.join(
+      corrupt.storeDir,
+      'retailops',
+      '00b-02v',
+      'model-budgets',
+    );
+    fs.mkdirSync(corruptDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(corruptDir, 'instance.json'), '{invalid', {
+      mode: 0o600,
+    });
+    expect(() => reserve(corrupt.storeDir)).toThrow(
+      expect.objectContaining({ code: 'ledger_integrity_failure' }),
+    );
+  });
+
+  it('classifies ledger read and write failures without exposing filesystem details', () => {
+    const writeFailure = makeStore();
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      throw new Error('/private/fixture/path');
+    });
+    let writeError: unknown;
+    try {
+      reserve(writeFailure.storeDir);
+    } catch (error) {
+      writeError = error;
+    } finally {
+      rename.mockRestore();
+    }
+    expect(writeError).toMatchObject({
+      code: 'ledger_write_failure',
+      message: 'DURABLE_VALIDATION_LEDGER_WRITE_FAILED',
+    });
+    expect(String((writeError as Error).message)).not.toContain(
+      '/private/fixture/path',
+    );
+
+    const readFailure = makeStore();
+    const admission = reserve(readFailure.storeDir);
+    admission.dispatch();
+    admission.settle({
+      kind: 'done',
+      usage: usage(1, 1),
+      usageEvidence: 'complete',
+    });
+    const read = vi.spyOn(fs, 'readFileSync').mockImplementation(() => {
+      throw new Error('/private/fixture/path');
+    });
+    let readError: unknown;
+    try {
+      reserve(readFailure.storeDir);
+    } catch (error) {
+      readError = error;
+    } finally {
+      read.mockRestore();
+    }
+    expect(readError).toMatchObject({
+      code: 'ledger_read_failure',
+      message: 'Durable validation budget ledger read failed',
+    });
+    expect(String((readError as Error).message)).not.toContain(
+      '/private/fixture/path',
+    );
+  });
+
+  it('rejects an unsafe budget directory as an integrity failure', () => {
+    const unsafe = makeStore();
+    const directory = path.join(unsafe.storeDir, 'retailops');
+    fs.mkdirSync(directory, { mode: 0o755 });
+    fs.chmodSync(directory, 0o755);
+    expect(() => reserve(unsafe.storeDir)).toThrow(
+      expect.objectContaining({
+        code: 'ledger_integrity_failure',
+        message: 'Durable validation budget directory boundary rejected',
+      }),
     );
   });
 
