@@ -151,3 +151,45 @@ npm fixture suite 退出码 0 只证明锁定 SDK adapter 的模拟路径正常�
 待安全边界获批并实现/验证后，才启动专属 loopback 实例 `127.0.0.1:39477`、安全 UI Provider 配置和 fixture workspace；用户须在该实例 UI 独立输入 DeepSeek 凭据。之后再执行真实 Run、在 checkpoint 已提交且无副作用在途时中断，并以同一 Run ID 原生恢复。不得从 #8 实例复制凭据。
 
 当前节点结论：N0 预检完成；N1 BLOCKED；N2–N5 NOT_RUN。Issue #16 继续 OPEN/BLOCKED，PR #98 仅追加本轮阻塞证据，未标记完成，不解锁 #18。
+
+## 2026-11-29 主控 R3：专属只读 Durable 验证模式与合成验收
+
+### N0 冻结范围
+
+- 基线：`49609d6f9c3a18b1c5ed023faccb76f6a2b9d987`，与最新 `origin/develop/retailops` 一致；执行分支 `feat/retail-00b-02v`，PR #98。
+- 本轮代码范围仅为 `src/personal-agent/product-model.ts`、`src/personal-agent/product-runtime.ts`、新增 `durable-validation-policy.ts`、`durable-validation-budget.ts` 及三份对应测试。未改数据库迁移、依赖、锁文件、Pi Durable Harness 或 DAG。
+- 权限由专属宿主配置 `MINICLAW_DURABLE_VALIDATION_MODE=readonly_fixture` 启用，并要求原生 Node Durable 开关及 Linux 隔离数据目录。fixture 根必须是进程拥有、权限为 0700 的实际目录；模式在启动时检查。
+- 验证 Provider 固定为 DeepSeek Anthropic Messages endpoint 和 `deepseek-flash`；合成 Provider 仅允许测试环境 loopback。真实网络尚未启用。本模式仅允许工具 `read_workspace_file`，执行层限定为两份 fixture；拒绝 Goal/Group/Handoff、MCP、artifact、memory、device、Shell 及其他工具。普通模式维持原选择和授权逻辑。
+
+### 合成产品入口证据
+
+`tests/durable-validation-runtime.test.ts` 启动独立产品服务、独立临时 DATA_DIR/SQLite、loopback 合成 OpenAI-compatible SSE Provider、Durable Session 与原 Pi Durable Harness。不是 Mock 函数直调、真实模型调用或真实业务副作用。
+
+- 模型可见工具集合与执行工具均限为 `read_workspace_file`；模型经正式产品消息 API 自主连续提出读取 fixture A、fixture B、越权路径 `../outside.txt`，并收到路径拒绝结果后完成后续模型响应。
+- fixture A/B 运行前后内容摘要相同。测试实测 4 个合成 Provider 请求，模型标识为 `fixture-model`；Provider 返回每次 prompt 240 / completion 20 Token。产品账本保留请求、会话、模型、usage 与确认状态，目录/文件为 0700/0600。未记录提示词、fixture 内容或凭据。
+- 预算账本按专属实例全局保存，跨 Session、以锁及原子落盘。限制为最多 4 请求、估算累计输入 4096、累计输出 1024、单次预留输出最多 256 Token、零自动重试。请求/Token 预算和未确认 usage 的状态在服务重启后保留；结果不确定时 fail-closed。合成测试完成 4 请求后终止进程并重启同一数据目录，账本仍为 4，后续请求被拒，合成 Provider 请求数没有增加。
+- Token 输入使用本地上下文估算，输出/用量来自测试 Provider 回执；这是验证实例的本地保护，不是 Provider 强制限额，不提供硬美元上限。此模拟结果不代表 DeepSeek 实际价格、真实计费或 Durable checkpoint 恢复。
+
+### 回归及真实运行状态
+
+- `npm run typecheck`：退出码 0。
+- `npm run build`：退出码 0；`npm run build:all`：退出码 0（backend、Web、Agent Runner）。
+- 定向政策/预算测试：10/10 通过；合成产品入口 + 预算重启测试：1/1 通过；既有 `product-runtime-http` fixture 回归：1/1 通过。
+- `npm run docs:check`：退出码 0，294 篇 Markdown；`git diff --check`：退出码 0。未修改 package manifest/lockfile。
+- 全量 `npm test -- --run`：退出码 1，545/566 测试文件通过、8 个失败文件、13 个跳过；3864 项通过、4 项失败、44 项跳过。失败文件为五个 Hono 导入套件、browser-target-policy、brand-assets、pocket-features。
+- 为区分基线与回归，使用独立 worktree 在本轮集成基线 `49609d6` 原样运行上述八个失败文件：退出码 1，8 个失败文件、5 项通过、4 项失败、9 项跳过，失败签名与 PR 工作树逐项一致。证据日志保存在 `/tmp/retail-00b-02v-baseline-failure-repro.log`。保留失败记录，没有更改/过滤断言。
+- 完整全量日志：`/tmp/retail-00b-02v-full-test.log`。
+
+### 仍未完成
+
+未发出真实 DeepSeek 请求，没有读取或复制凭据，也未启动真实 Durable Run。真实模型工具循环、原生 Checkpoint、在 checkpoint 安全点中断进程、同一原生 Run 的 `Harness.resume`、真实 usage/费用、取消和失败状态均保持 BLOCKED / NOT RUN。合成服务重启只证明本地预算账本防重置；不等于 Durable Run 恢复。
+
+#100 首次真实模型运行缺失 usage/费用记录，历史实际花费仍为 UNKNOWN；本 #16 合成运行不抵扣、不重置或覆盖该未知费用。为任何新真实模型验证使用单独的新预算授权。
+
+## 最新判定
+
+- N0 范围冻结：PASS。
+- 受限模式实现与定向合成权限/预算回归：PASS。
+- 全量回归：PARTIAL（已知失败在固定集成基线逐项复现）。
+- 真实 Provider、真实 Durable Run/Checkpoint/同 Run 恢复：BLOCKED / NOT RUN。
+- Issue #16 与 PR #98 保持 OPEN/BLOCKED；不得标记 DONE 或解锁 #18。

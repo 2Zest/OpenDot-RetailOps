@@ -68,7 +68,7 @@ import {
   type ConversationId,
   type SubmissionId,
 } from '@earendil-works/pi-durable';
-import { STORE_DIR } from '../config.js';
+import { DATA_DIR, STORE_DIR } from '../config.js';
 import {
   getAgent,
   getRegisteredGroup,
@@ -84,6 +84,12 @@ import {
 import { getChannelType } from '../im-channel.js';
 import { deliverDurableNotice } from './durable-im-notice.js';
 import { validateAndResolvePath } from '../file-manager.js';
+import {
+  assertDurableValidationTool,
+  durableValidationConfig,
+  readDurableValidationFixture,
+} from './durable-validation-policy.js';
+import { reserveDurableValidationModelRequest } from './durable-validation-budget.js';
 import { logger } from '../logger.js';
 import { mcpDigest } from '../mcp-contract.js';
 import { codingMcp } from './coding-mcp-service.js';
@@ -245,6 +251,10 @@ import {
   recordCloudHandoffControlFence,
   getBotHandoffAssociationBySession,
 } from '../bot-groups/handoff-store.js';
+
+// Capture and validate this trusted-host mode during module startup. Its fixture
+// root must already exist before the isolated service accepts requests.
+const DURABLE_VALIDATION_CONFIG = durableValidationConfig(DATA_DIR);
 
 type Owner = {
   adapter: PiDurableRuntimeAdapter;
@@ -971,7 +981,19 @@ export class ProductRuntimeService {
     if (this.stopping || !/^[a-f0-9-]{36}$/i.test(sessionId))
       throw new Error('Runtime Session identity unavailable');
     const runtime = this.authorize(sessionId);
+    const validationConfig = DURABLE_VALIDATION_CONFIG;
+    if (
+      validationConfig &&
+      (groupSessionOrigin(sessionId) ||
+        memberSessionLease(sessionId) ||
+        handoffForProductSession(sessionId) ||
+        isGoalProductSession(sessionId))
+    )
+      throw new Error(
+        'Durable validation excludes Goal, Group and Handoff Sessions',
+      );
     const authorize = (tool?: string) => {
+      if (validationConfig && tool) assertDurableValidationTool(tool);
       this.assertNodeOwnership(sessionId);
       assertBotHandoffAuthority(sessionId, { execute: true, tool });
       this.authorize(sessionId);
@@ -996,6 +1018,14 @@ export class ProductRuntimeService {
       runtime,
       authorize,
       (context, request) => {
+        if (validationConfig)
+          return reserveDurableValidationModelRequest({
+            storeDir: STORE_DIR,
+            sessionId,
+            configFingerprint: runtime.config_fingerprint,
+            modelId: model.modelId,
+            request,
+          });
         if (memberSessionLease(sessionId)) {
           const key = messagesDigest(context.messages),
             frame = memberFrames.get(key);
@@ -1115,6 +1145,14 @@ export class ProductRuntimeService {
       replay: 'safe',
       async execute(args, api) {
         const verify = await authorizeTool('read_workspace_file', api);
+        if (validationConfig) {
+          const text = readDurableValidationFixture(
+            validationConfig,
+            args.path,
+          );
+          verify();
+          return { output: [{ type: 'text' as const, text }] };
+        }
         const group = getRegisteredGroup(runtime.workspace_jid)!;
         const filename = validateAndResolvePath(
           group.folder,
@@ -1460,6 +1498,7 @@ export class ProductRuntimeService {
     });
     const productTools = [read, artifact, personalMemory, devices, deviceRead];
     const selectBaseTools = () => {
+      if (validationConfig) return [read];
       const capabilities = memberSessionLease(sessionId)
         ? (JSON.parse(
             assertMemberAuthority(sessionId).grant.tool_capabilities,
@@ -1470,9 +1509,10 @@ export class ProductRuntimeService {
       );
     };
     const baseTools = selectBaseTools();
-    const peerTools = groupSessionOrigin(sessionId)
-      ? [askGroup, readGroup]
-      : [];
+    const peerTools =
+      !validationConfig && groupSessionOrigin(sessionId)
+        ? [askGroup, readGroup]
+        : [];
     const tools = memberSessionLease(sessionId)
       ? [...baseTools, ...peerTools]
       : baseTools;
@@ -1481,9 +1521,11 @@ export class ProductRuntimeService {
       name: 'miniclaw-product-session',
       // Definition availability is not permission: Group tools are selected
       // from the active immutable grant per lease and reauthorized on execute.
-      tools: groupSessionOrigin(sessionId)
-        ? [...productTools, ...peerTools]
-        : baseTools,
+      tools: validationConfig
+        ? baseTools
+        : groupSessionOrigin(sessionId)
+          ? [...productTools, ...peerTools]
+          : baseTools,
       hooks: [
         hook(ToolTask, {
           beforeTool: async (call, api) => {
@@ -1608,6 +1650,7 @@ export class ProductRuntimeService {
               }
             }
             if (
+              !validationConfig &&
               !memberSessionLease(sessionId) &&
               !groupSessionOrigin(sessionId)
             ) {
@@ -1718,19 +1761,20 @@ export class ProductRuntimeService {
     };
     try {
       const mcpExecutionOwner = randomUUID();
-      // Opening the Harness acquired the exclusive native database lease.
-      // No approved external process is started by a competing owner.
-      const mcp = await openSessionMcp({
-        sessionId,
-        ownerId: runtime.owner_user_id,
-        authorize,
-        newConsents: this.startingMcpConsents,
-      });
+      // Validation mode never opens MCP and therefore cannot start a server.
+      const mcp = validationConfig
+        ? undefined
+        : await openSessionMcp({
+            sessionId,
+            ownerId: runtime.owner_user_id,
+            authorize,
+            newConsents: this.startingMcpConsents,
+          });
       closeMcp = async () => {
         deviceImages.clear();
-        await mcp.close();
+        await mcp?.close();
       };
-      if (mcp.entries.length) {
+      if (mcp?.entries.length) {
         const dot = productModelConfiguration(
           runtime.workspace_jid,
           runtime.provider_id,
@@ -1843,12 +1887,13 @@ export class ProductRuntimeService {
         : undefined;
       if (mcpExtension) registry.install(mcpExtension);
       const extensions = mcpExtension ? [extension, mcpExtension] : [extension];
-      recoverMcpDispatches(
-        sessionId,
-        runtime.owner_user_id,
-        mcpExecutionOwner,
-        authorize,
-      );
+      if (!validationConfig)
+        recoverMcpDispatches(
+          sessionId,
+          runtime.owner_user_id,
+          mcpExecutionOwner,
+          authorize,
+        );
       // Pi's OS-backed owner has been acquired; a previous local owner cannot
       // keep its model capacity alive. Unknown usage remains conservatively charged.
       recoverMemberModelAccounting(sessionId, this.epoch);
@@ -1867,7 +1912,7 @@ export class ProductRuntimeService {
       const syncGroupContract = async () => {
         const origin = groupSessionOrigin(sessionId);
         const member = memberSessionLease(sessionId),
-          key = `${member ? `member:${member.id}` : 'serial'}:${JSON.stringify(mcp.grants())}`;
+          key = `${member ? `member:${member.id}` : 'serial'}:${JSON.stringify(mcp?.grants() ?? [])}`;
         if (configuredContract === key) return;
         authorize();
         const base = selectBaseTools();
@@ -2150,6 +2195,7 @@ export class ProductRuntimeService {
     } else {
       await this.owner(sessionId);
       if (
+        !DURABLE_VALIDATION_CONFIG &&
         payload.sender === runtime.owner_user_id &&
         !groupSessionOrigin(sessionId)
       ) {
