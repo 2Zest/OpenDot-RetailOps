@@ -26,9 +26,10 @@
 - npm test -- --run tests/retailops-product-tools.test.ts tests/product-runtime-http.test.ts：2 个文件、2/2 通过，退出码 0。既有 product-runtime-http 用例验证合成 HTTP Provider 下的产品服务 Durable Submission 恢复回归；不代表真实模型恢复。
 - npm run typecheck：退出码 0。
 - npm run build：退出码 0。
+- npm run prestart：退出码 0；验证 npm start 所依赖的 RetailOps dist 前置构建可用。
 - npm run docs:check：退出码 0（295 篇 Markdown）。
 - git diff --check：退出码 0。
-- 根 package.json 增加仅构建前置生命周期，使 RetailOps 包在根 build/typecheck/test/dev 前生成供既有 Runtime 导入的 dist；未改 lockfile 或依赖。
+- 根 package.json 增加 RetailOps build/typecheck/test/dev/start 的前置构建生命周期，使全新工作区通过 npm start 时也先生成既有 Runtime 所需 dist；未改 lockfile 或依赖。
 
 ## 未完成及限制
 

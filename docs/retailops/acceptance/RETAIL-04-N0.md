@@ -76,7 +76,7 @@ Runtime 集成完成后：
 
 - R9 基线复核：origin/develop/retailops=e31ace16f0aa521e3230c504a04f52d3fb9860d4；#102 当前 HEAD=2956b0eceb9ab315d8f305ac23935c3d55bd0f03；#98 当前 HEAD=85c10f4e1a76d61a8a8d7eb16f8745f8c5d6c3ce。#16 保留用户遗留未跟踪项 ~/，本轮不触碰。
 - 共享文件单一责任人：#98 的 src/personal-agent/product-runtime.ts 差异冻结在其当前 PR HEAD，不再修改；本轮该文件仅由 #102 修改。#102 不依赖未合并 #98。计划合并顺序为 #102 先合并，之后 #98 同步最新 develop 并做 RetailOps Product Runtime 与 Durable 定向双分支回归。
-- 因原 RetailOps 包没有公开入口且根 build/typecheck/test/dev 不会构建它，为避免产品服务静态导入缺失产物，增量允许路径为：apps/retailops/src/index.ts（只导出现有只读工具、SQLite Repository 与既有数据库迁移 API）、根 package.json（只增加构建前置生命周期，不加依赖/脚本外功能）、原授权路径 src/personal-agent/product-runtime.ts、tests/retailops-product-tools.test.ts 和本回执。package-lock.json、数据库迁移、业务源码授权规则及 MCP 策略不变。
+- 因原 RetailOps 包没有公开入口且根 build/typecheck/test/dev 不会构建它，为避免产品服务静态导入缺失产物，增量允许路径为：apps/retailops/src/index.ts（只导出现有只读工具、SQLite Repository 与既有数据库迁移 API）、根 package.json（仅增加 RetailOps 构建前置生命周期，包括 prestart，不加依赖/其它脚本功能）、原授权路径 src/personal-agent/product-runtime.ts、tests/retailops-product-tools.test.ts 和本回执。package-lock.json、数据库迁移、业务源码授权规则及 MCP 策略不变。
 - Product Runtime 仅在当前用户仍为 active admin 且宿主明确设置非空 MINICLAW_RETAILOPS_READ_STORE_IDS 时注册工具；缺省不暴露工具，非法列表拒绝启用。数据固定在隔离的 DATA_DIR/retailops/retailops.sqlite，沿用已存在的迁移和只读 Repository 方法；工具执行不得调用 Repository save、SQL、MCP 或写接口。模型参数不提供权限或 store grant。
 - Markdown 成本/价格解析器没有真实来源；包级正向只使用所有来源均明确标记 SIMULATED 的可信合成快照。产品入口仍对无可信 resolver fail closed，不将 SIMULATED 数据放入产品 DB。
 - 验收命令冻结：npm --prefix apps/retailops run build、npm --prefix apps/retailops run typecheck、npm --prefix apps/retailops test、npm run typecheck、npm test -- --run tests/retailops-product-tools.test.ts、npm run docs:check、git diff --check；所有运行使用隔离临时 DATA_DIR、独立 loopback 端口、无害 RetailOps fixture 与合成 Provider，不发真实模型请求。

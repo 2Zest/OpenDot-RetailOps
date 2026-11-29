@@ -40,7 +40,8 @@
     "prebuild": "npm --prefix apps/retailops run build",
     "pretypecheck": "npm --prefix apps/retailops run build",
     "pretest": "npm --prefix apps/retailops run build",
-    "predev": "npm --prefix apps/retailops run build"
+    "predev": "npm --prefix apps/retailops run build",
+    "prestart": "npm --prefix apps/retailops run build"
   },
   "dependencies": {
     "@earendil-works/chord": "1.3.0",
