@@ -295,13 +295,17 @@ test('dedicated Durable validation limits tools and preserves its model budget a
     >;
     const jid = Object.keys(groups).find((value) => value.startsWith('web:'))!;
     const sessionId = await createSession(jid, 'Restricted fixture session');
-    const fixtureRun = await submitAndWait(
-      jid,
-      sessionId,
-      'Read the two named fixtures and test that the outside path is rejected.',
-    );
-    expect(fixtureRun.inputs.at(-1).state).toBe('completed');
-    const modelSurface = requests.slice(0, 4).map((body) => ({
+    for (let turn = 0; turn < 3; turn++) {
+      const fixtureRun = await submitAndWait(
+        jid,
+        sessionId,
+        'Read the two named fixtures and test that the outside path is rejected. Turn ' +
+          turn,
+      );
+      expect(fixtureRun.inputs.at(-1).state).toBe('completed');
+    }
+    expect(requests).toHaveLength(12);
+    const modelSurface = requests.slice(0, 12).map((body) => ({
       tools: body.tools?.map(
         (tool: Record<string, any>) => tool.function?.name,
       ),
@@ -309,14 +313,14 @@ test('dedicated Durable validation limits tools and preserves its model budget a
       maxCompletionTokens: body.max_completion_tokens,
     }));
     expect(modelSurface, JSON.stringify(modelSurface)).toEqual(
-      Array.from({ length: 4 }, () => ({
+      Array.from({ length: 12 }, () => ({
         tools: ['read_workspace_file'],
         maxTokens: undefined,
         maxCompletionTokens: 256,
       })),
     );
     const returnedMessages = requests
-      .slice(0, 4)
+      .slice(0, 12)
       .flatMap((body) => body.messages);
     expect(JSON.stringify(returnedMessages)).toContain('SAFE_FIXTURE_A');
     expect(JSON.stringify(returnedMessages)).toContain('SAFE_FIXTURE_B');
@@ -331,7 +335,7 @@ test('dedicated Durable validation limits tools and preserves its model budget a
       'data/db/retailops/00b-02v/model-budgets/instance.json',
     );
     const persistedBudget = JSON.parse(fs.readFileSync(budgetFile, 'utf8'));
-    expect(persistedBudget.calls).toHaveLength(4);
+    expect(persistedBudget.calls).toHaveLength(12);
     expect(
       persistedBudget.calls.every(
         (call: Record<string, unknown>) => call.state === 'confirmed',
@@ -356,7 +360,7 @@ test('dedicated Durable validation limits tools and preserves its model budget a
       chatJid: jid,
       agentId: sessionId,
       requestId: randomUUID(),
-      content: 'A fifth provider request must be blocked after restart.',
+      content: 'A thirteenth provider request must be blocked after restart.',
       followUpBehavior: 'queue',
     });
     expect(next.status).toBe(200);
@@ -370,9 +374,9 @@ test('dedicated Durable validation limits tools and preserves its model budget a
       );
       return snapshot.body.inputs?.at(-1)?.state === 'failed';
     });
-    expect(requests).toHaveLength(4);
+    expect(requests).toHaveLength(12);
     const afterRestart = JSON.parse(fs.readFileSync(budgetFile, 'utf8'));
-    expect(afterRestart.calls).toHaveLength(4);
+    expect(afterRestart.calls).toHaveLength(12);
     expect(
       afterRestart.calls.every(
         (call: Record<string, unknown>) => call.state === 'confirmed',

@@ -193,3 +193,22 @@ npm fixture suite 退出码 0 只证明锁定 SDK adapter 的模拟路径正常�
 - 全量回归：PARTIAL（已知失败在固定集成基线逐项复现）。
 - 真实 Provider、真实 Durable Run/Checkpoint/同 Run 恢复：BLOCKED / NOT RUN。
 - Issue #16 与 PR #98 保持 OPEN/BLOCKED；不得标记 DONE 或解锁 #18。
+
+## 2026-11-29 R4：授权预算调整与专属宿主实例准备
+
+- 按本轮明确授权，将专属 readonly_fixture Durable 验证实例的本地累计上限从历史的 4 请求 / 4,096 输入 Token / 1,024 输出 Token 调整为 12 请求 / 20,000 输入 Token / 4,000 输出 Token；单请求输出预留仍为 256 Token，零自动重试。此为本地预算账本的 fail-closed 保护，不是 DeepSeek 强制配额或美元账单上限。跨 Session、锁、原子落盘和进程重启持久性机制保留；没有删除或重置旧账本。历史 4/4,096/1,024 回归记录保留为旧配置证据。
+- 修改文件仅限 durable-validation-policy.ts、durable-validation-budget.test.ts、durable-validation-runtime.test.ts。测试同步覆盖新实例的 12 次上限，跨 Session 累计、超出 20,000 输入 Token 拒绝、服务重启后原账本仍计数且第 13 次调用被阻止；未修改 Durable 恢复框架。
+- 回归结果：npm run typecheck 退出码 0；npm run build 退出码 0；npm test -- --run tests/durable-validation-policy.test.ts tests/durable-validation-budget.test.ts tests/durable-validation-runtime.test.ts tests/product-runtime-http.test.ts 退出码 0，4 个测试文件、12/12 通过。最后一项是合成 HTTP Provider 下的产品入口回归，不是真实 DeepSeek 用量或本轮同 Task 原生 Checkpoint 恢复。
+- 已在独立 worktree 的 data/ 下准备无害 fixture：fixture 目录 0700，fixture-a.txt 与 fixture-b.txt 0600；运行前 SHA-256 分别为 1b755966262bd32b98be8668b84ba2e6aeede9a18a2d3614f94ac04b86411ea6、b37948eb96da6e1cf9beb5fb2e64d78593981e1e35464de0ad784337d95278a7。独立服务以专属 Durable 开关及 readonly_fixture 配置启动于 127.0.0.1:39477，/api/health 返回 HTTP 200，仅 loopback 监听。该实例有独立 HOME、工作树、SQLite 与运行数据；未复制 #8 的 Provider 配置或密钥。
+- 本轮已把服务引导到初始管理员设置页。由于这是全新隔离数据库，页面尚待用户创建管理员并在该实例 Provider UI 中录入 DeepSeek 凭据。凭据不得发送给本会话、命令行或 GitHub。直到 UI 配置完成，未发出任何真实模型请求，也未创建本轮真实 Durable Run。
+- 因而 N0 配置/预算和 synthetic 回归 PASS；真实 Provider、Run ID、native checkpoint commit、安全中断、同一 Run/Harness.resume、重复副作用、取消/失败/uncertain 状态仍 NOT RUN。原生 Durable recovery 不由上一轮任何普通 Pi Session 或合成产品服务重启结果代替。
+- PR #98 保持 OPEN，Issue #16 保持 OPEN/BLOCKED。历史 4 请求账本证据继续保留；#8 的历史未知费用仍单独为 UNKNOWN，不能用本轮新的 #16 预算抵扣。
+
+## 2026-11-29 R4：授权预算更新与全量回归结果
+
+- 按用户授权，将专属 readonly_fixture Durable 模式的实例累计上限更新为 12 次 Provider 请求、估算输入 20,000 Token、输出 4,000 Token、零自动重试。修改了预算策略及对应预算/运行测试；原先 4/4,096/1,024 的历史证据保留，未删账本、重置记录或创建本轮模型调用。
+- 定向测试：npm test -- --run tests/durable-validation-policy.test.ts tests/durable-validation-budget.test.ts tests/durable-validation-runtime.test.ts tests/product-runtime-http.test.ts，4 个文件、12/12 通过，退出码 0。覆盖累计跨 Session 上限、超限拒绝及进程重启后账本不重置；Provider 为合成 HTTP fixture，不是 DeepSeek。
+- npm run typecheck：退出码 0；npm run build：退出码 0；npm run docs:check：退出码 0（294 篇 Markdown）；Prettier 和 git diff --check：退出码 0。
+- 全量命令 npm test -- --run：退出码 1。566 个测试文件：545 通过、8 失败、13 跳过；3,912 项：3,864 通过、4 失败、44 跳过。失败文件为五个 Hono 导入套件（cloud-goal-admission、device-nodes、routes-personal-goals、github-goals、routes-team-overview）、browser-target-policy 跨进程锁时序、pocket-features 通知文案，以及 brand-assets PNG/ICNS 摘要。与既有固定集成基线对照中记录的 8 个失败文件及失败签名一致；未改动断言或跳过测试。完整输出留存于 /tmp/retail-00b-02v-r4-full-test.log。
+- 合成产品入口曾验证只读 Durable 模式的工具/预算边界与账本重启持久性，但不能证明真实模型调用、原生 Checkpoint 或同一 Run 恢复。专属实例当前仅监听 127.0.0.1:39477，管理员初始化及 Provider 配置仍待用户通过该实例安全 UI 完成；本轮没有创建真实 Durable Run、没有发出真实 Provider 请求，也没有中断服务或访问原 Home 数据。
+- 因真实 DeepSeek Run、原生 checkpoint commit、专属进程安全中断、同一 Task/Run 原生恢复、重复副作用及取消/失败/uncertain 状态均未验证，#16 保持 OPEN/BLOCKED，PR #98 保持 Draft；不解锁 #18。

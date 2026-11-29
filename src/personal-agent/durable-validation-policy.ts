@@ -2,9 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const DURABLE_VALIDATION_MODE = 'readonly_fixture';
-export const DURABLE_VALIDATION_MAX_REQUESTS = 4;
-export const DURABLE_VALIDATION_MAX_INPUT_TOKENS = 4096;
-export const DURABLE_VALIDATION_MAX_OUTPUT_TOKENS = 1024;
+export const DURABLE_VALIDATION_MAX_REQUESTS = 12;
+export const DURABLE_VALIDATION_MAX_INPUT_TOKENS = 20_000;
+export const DURABLE_VALIDATION_MAX_OUTPUT_TOKENS = 4_000;
 export const DURABLE_VALIDATION_MAX_OUTPUT_PER_REQUEST = 256;
 
 const ALLOWED_FILES = new Set([

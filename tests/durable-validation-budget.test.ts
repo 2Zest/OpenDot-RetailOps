@@ -133,7 +133,7 @@ describe('Node Durable validation model budget ledger', () => {
         request: { ...request(), maxOutputTokens: 257 },
       }),
     ).toThrow('DURABLE_VALIDATION_TOKEN_RESERVATION_REJECTED');
-    expect(() => reserve(storeDir, 8000)).toThrow(
+    expect(() => reserve(storeDir, 40000)).toThrow(
       'DURABLE_VALIDATION_TOKEN_RESERVATION_REJECTED',
     );
   });
@@ -141,7 +141,7 @@ describe('Node Durable validation model budget ledger', () => {
   it('enforces the request cap across Sessions in the same dedicated instance', () => {
     const { storeDir } = makeStore();
     const secondSessionId = 'a8b318f0-9e3d-4e01-9c86-d947e9074e14';
-    for (let index = 0; index < 4; index++) {
+    for (let index = 0; index < 12; index++) {
       const currentSessionId = index % 2 === 0 ? sessionId : secondSessionId;
       const admission = reserveDurableValidationModelRequest({
         storeDir,
@@ -157,7 +157,7 @@ describe('Node Durable validation model budget ledger', () => {
       storeDir,
       configFingerprint,
     });
-    expect(ledger.calls).toHaveLength(4);
+    expect(ledger.calls).toHaveLength(12);
     expect(new Set(ledger.calls.map((call) => call.sessionId)).size).toBe(2);
     expect(() =>
       reserveDurableValidationModelRequest({
