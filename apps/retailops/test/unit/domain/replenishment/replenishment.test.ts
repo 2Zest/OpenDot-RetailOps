@@ -124,6 +124,48 @@ describe('calculateReplenishment', () => {
     expect(result.candidate?.capacityHeadroom).toEqual(q('8'));
   });
 
+  it('blocks duplicate in-transit record IDs before producing a candidate', () => {
+    const input = request();
+    input.inventory.inTransit[1]!.id = input.inventory.inTransit[0]!.id;
+
+    expect(calculateReplenishment(input)).toMatchObject({
+      status: 'BLOCKED',
+      reasonCode: 'DUPLICATE_IN_TRANSIT_ID',
+      candidate: null,
+    });
+  });
+
+  it('rejects overlong quantity strings before stock conservation or BigInt work', () => {
+    const input = request();
+    input.demandForecast.dailyDemand = q('9'.repeat(10_000));
+
+    expect(calculateReplenishment(input)).toMatchObject({
+      status: 'BLOCKED',
+      reasonCode: 'INPUT_INVALID',
+      candidate: null,
+      validationIssues: [expect.objectContaining({ path: 'demandForecast.dailyDemand' })],
+    });
+  });
+
+  it('rejects malformed decimal quantities and precision above the 18-place limit', () => {
+    const malformed = request();
+    malformed.demandForecast.dailyDemand = q('1e3');
+    expect(calculateReplenishment(malformed)).toMatchObject({
+      status: 'BLOCKED',
+      reasonCode: 'INPUT_INVALID',
+      candidate: null,
+    });
+
+    const overPrecision = request();
+    overPrecision.demandForecast.dailyDemand = q('0.' + '1'.repeat(19));
+    expect(calculateReplenishment(overPrecision)).toMatchObject({
+      status: 'BLOCKED',
+      reasonCode: 'INPUT_INVALID',
+      candidate: null,
+      validationIssues: [expect.objectContaining({ path: 'demandForecast.dailyDemand' })],
+    });
+  });
+
   it('returns NO_ACTION for zero demand without inventing an order', () => {
     const input = request();
     const result = calculateReplenishment({

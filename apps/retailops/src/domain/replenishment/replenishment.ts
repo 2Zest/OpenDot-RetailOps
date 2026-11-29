@@ -13,6 +13,11 @@ export const REPLENISHMENT_ALGORITHM_VERSION = 'retailops.replenishment/0.1.0' a
 
 const dayCountSchema = z.number().int().nonnegative().safe();
 const evidenceIdsSchema = z.array(opaqueReferenceSchema).min(1);
+// Match the established RetailOps simulator/markdown calculation resource caps.
+const MAX_QUANTITY_DIGITS = 128;
+const MAX_QUANTITY_SCALE = 18;
+const quantityDecimalPattern = /^\d+(?:\.\d+)?$/;
+const DUPLICATE_TRANSIT_ID_MESSAGE = 'In-transit record IDs must be unique';
 
 const demandForecastSchema = z.object({
   dailyDemand: quantitySchema,
@@ -44,7 +49,20 @@ const inventoryInputSchema = z.object({
   stockBalance: stockBalanceSchema,
   inTransit: z.array(inTransitLineSchema).max(1000),
   evidenceIds: evidenceIdsSchema,
-}).strict();
+}).strict().superRefine((inventory, context) => {
+  const seenIds = new Set<string>();
+  inventory.inTransit.forEach((line, index) => {
+    if (seenIds.has(line.id)) {
+      context.addIssue({
+        code: 'custom',
+        path: ['inTransit', index, 'id'],
+        message: DUPLICATE_TRANSIT_ID_MESSAGE,
+      });
+      return;
+    }
+    seenIds.add(line.id);
+  });
+});
 
 export const replenishmentRequestSchema = z.object({
   product: productSchema,
@@ -56,6 +74,7 @@ export const replenishmentRequestSchema = z.object({
 
 const replenishmentReasonCodeSchema = z.enum([
   'INPUT_INVALID',
+  'DUPLICATE_IN_TRANSIT_ID',
   'DEMAND_MISSING',
   'SUPPLIER_MISSING',
   'POLICY_MISSING',
@@ -119,8 +138,26 @@ const outputAssumptions = [
  * Invalid or incomplete input returns BLOCKED and never produces a candidate.
  */
 export function calculateReplenishment(input: unknown): ReplenishmentResult {
+  const quantityLimitIssue = findQuantityLimitIssue(input);
+  if (quantityLimitIssue !== null) {
+    return result({
+      status: 'BLOCKED',
+      reasonCode: 'INPUT_INVALID',
+      candidate: null,
+      validationIssues: [{
+        path: quantityLimitIssue.path,
+        code: 'custom',
+        message: quantityLimitIssue.message,
+      }],
+    });
+  }
+
   const parsed = replenishmentRequestSchema.safeParse(input);
   if (!parsed.success) {
+    const duplicateTransitId = parsed.error.issues.some(
+      (issue) => issue.message === DUPLICATE_TRANSIT_ID_MESSAGE,
+    );
+    if (duplicateTransitId) return blocked('DUPLICATE_IN_TRANSIT_ID');
     return result({
       status: 'BLOCKED',
       reasonCode: 'INPUT_INVALID',
@@ -245,6 +282,61 @@ export function calculateReplenishment(input: unknown): ReplenishmentResult {
     },
     validationIssues: [],
   });
+}
+
+function findQuantityLimitIssue(input: unknown): { path: string; message: string } | null {
+  if (!isRecord(input)) return null;
+  const quantities: Array<{ path: string; value: unknown }> = [];
+  const forecast = input.demandForecast;
+  if (isRecord(forecast) && isRecord(forecast.dailyDemand)) {
+    quantities.push({ path: 'demandForecast.dailyDemand', value: forecast.dailyDemand.value });
+  }
+  const policy = input.policy;
+  if (isRecord(policy) && isRecord(policy.maximumStockCapacity)) {
+    quantities.push({ path: 'policy.maximumStockCapacity', value: policy.maximumStockCapacity.value });
+  }
+  const inventory = input.inventory;
+  if (isRecord(inventory)) {
+    const balance = inventory.stockBalance;
+    if (isRecord(balance)) {
+      for (const field of ['physicalOnHand', 'unavailable', 'availableToSell', 'reserved']) {
+        const quantity = balance[field];
+        if (isRecord(quantity)) {
+          quantities.push({ path: 'inventory.stockBalance.' + field, value: quantity.value });
+        }
+      }
+    }
+    if (Array.isArray(inventory.inTransit)) {
+      inventory.inTransit.forEach((line, index) => {
+        if (isRecord(line)) {
+          quantities.push({
+            path: 'inventory.inTransit.' + String(index) + '.quantity',
+            value: isRecord(line.quantity) ? line.quantity.value : undefined,
+          });
+        }
+      });
+    }
+  }
+
+  for (const quantity of quantities) {
+    if (typeof quantity.value !== 'string') continue;
+    if (quantity.value.length > MAX_QUANTITY_DIGITS + 1) {
+      return { path: quantity.path, message: 'Quantity exceeds the technical digit limit' };
+    }
+    if (!quantityDecimalPattern.test(quantity.value)) continue;
+    const [whole = '', fraction = ''] = quantity.value.split('.');
+    if (whole.length + fraction.length > MAX_QUANTITY_DIGITS) {
+      return { path: quantity.path, message: 'Quantity exceeds the technical digit limit' };
+    }
+    if (fraction.length > MAX_QUANTITY_SCALE) {
+      return { path: quantity.path, message: 'Quantity exceeds the technical scale limit' };
+    }
+  }
+  return null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function blocked(reasonCode: z.infer<typeof replenishmentReasonCodeSchema>): ReplenishmentResult {

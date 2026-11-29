@@ -85,3 +85,20 @@
 - 实现提交：`4c3aeb2c92ac297784dc1f6e0793c75eef0b3c18`。
 - PR：[#101](https://github.com/2Zest/OpenDot-RetailOps/pull/101)，目标 `develop/retailops`；创建时 head 为上述实现提交。
 - PR 保持 Open，等待主控 Review；Issue #35 仍 Open，未标记 DONE。
+
+## PR #101 R1 审查修订（2026-11-29）
+
+- 新增在途记录 ID 唯一性校验；重复 ID 返回 BLOCKED / DUPLICATE_IN_TRANSIT_ID，不生成候选。
+- 补货输入数量沿用临期测算与仿真器资源界限：最多 128 位有效数字、小数最多 18 位。预检覆盖日需求、容量、库存分区及全部在途记录，并在输入 schema / 库存守恒校验之前拒绝超限值，避免无界输入进入 BigInt。
+- 新增重复在途 ID、10,000 字符超长数量、指数格式非法数量和 19 位小数回归测试。
+- 首轮回归发现新增预检读取了预测/容量对象而未取 value 字段，导致相关超限测试失败；修正字段提取后全量复测通过。未弱化或删除断言。
+
+| 命令 | 退出码 | 结果 |
+|---|---:|---|
+| npm --prefix apps/retailops run build | 0 | 通过 |
+| npm --prefix apps/retailops run typecheck | 0 | 通过 |
+| npm --prefix apps/retailops test -- --reporter=dot | 0 | 19 个文件，185/185 通过 |
+| npm run docs:check | 0 | 293 份 Markdown 通过 |
+| git diff --check | 0 | 通过 |
+
+本修订只改动原算法、对应测试及本验收回执，不改变公式、依赖、锁文件、数据库、路由或下游状态。
