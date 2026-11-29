@@ -293,3 +293,27 @@ npm fixture suite 退出码 0 只证明锁定 SDK adapter 的模拟路径正常�
 - 专用服务以 NODE_ENV=development、MINICLAW_DURABLE_RUNTIME=true、readonly_fixture、独立 IPC 子进程运行，只绑定 127.0.0.1:39479；/ 与 /api/health 均 HTTP 200。前端按 web lockfile 安装后 build 成功，所有自动生成的受跟踪图标文件已恢复为该提交版本；依赖及 lockfile 未修改。
 - 初始 fixture 仅为两个非敏感文本文件，SHA-256：A 256945cafc8220044a458ff163e3454d4e15a215bc29fc97c7dd8c62cf81374a，B 680cfa2217e39039fa146ef8cd759b2575369d1cee955774435e674d27fbf81c。
 - 新实例尚未创建管理员、配置 Provider 或 Session；没有真实模型请求。等待用户通过 http://127.0.0.1:39479/setup 初始化专属账号，并在该实例设置页配置轮换后的 DeepSeek key。不得将 Key 发到聊天或写入环境变量；设置完成前不会启动模型任务。
+
+
+### R8 真实模型同一 Durable 任务恢复尝试（2026-11-29）
+
+运行于 R7 专属 loopback 实例 127.0.0.1:39479，代码目录提交 5b69e262c42219ca81e595ad12b444d7a2945379；与当前 PR HEAD 的差异仅有本验收文档，不影响运行代码。固定 Provider/model 为 DeepSeek / deepseek-flash。使用原来的空 Durable 会话 4d4b4754-1c59-48cd-9e5b-aa93c35d76dc；本次任务仅读取 fixture-a.txt 与 fixture-b.txt。
+
+- 首个真实模型响应成功并自主发起两次 read_workspace_file。Native SQLite 写入 Conversation 1、Submission 9（request ID 36c8a6c4-7be5-439f-bfec-e129e5e99926），Tool Entries 15/16 分别包含 fixture A/B 结果；其后 Native Task 17 为 running，记录含 checkpoint。实例预算新增 1 条 confirmed：deepseek-flash，估算输入 1,032、预留输出 256；Provider usage 为输入 331、缓存读 128、输出 98、缓存写 0、reasoning 20。SDK cost 字段返回 0，但该值不能证明实际免费；因模型定价/账单未核实，费用记为 UNKNOWN。
+- 预约前屏障 IPC 明确回报同一 Session、confirmedRequests=1、callStates=[confirmed]。当时无 reserved/dispatched/uncertain 账本调用；随后只对专属子进程执行 SIGKILL。A/B fixture 前置 SHA-256 分别为 256945cafc8220044a458ff163e3454d4e15a215bc29fc97c7dd8c62cf81374a 与 680cfa2217e39039fa146ef8cd759b2575369d1cee955774435e674d27fbf81c。
+- 移除一次性屏障配置后重启相同实例，保留同一个 SQLite、Session、Conversation、Submission 和 Task。启动日志确认恢复流程找到该会话的 1 条 pending input 并触发恢复。Tool Entries 15/16 未重复；fixture 的 SHA-256 前后不变。
+- 恢复请求终止于 MODEL_ACCOUNTING_UNCERTAIN。实例预算现为 2 条：1 confirmed、1 uncertain；第二条 model deepseek-flash，估算输入 1,681、预留输出 256、实际 usage 缺失。具体上游状态/响应未被当前运行证据记录；不能确认第二次响应成功或实际费用。不得把它当成零费用，也不得重置账本或重试。
+- Native Task 17 最终 terminal/error，Submission 9 unanswered；同一原生身份得到恢复尝试，但没有达到 completed。没有工具副作用；两项只读结果各保留一次。
+
+| 验收点 | 结果 |
+| --- | --- |
+| 真实模型自主读取两份专用 fixture | PASS（首个响应与工具回流已提交） |
+| Native checkpoint 提交与预约前同步屏障 | PASS |
+| 无预算调用在途后中断专属进程 | PASS |
+| 复用原 SQLite/Conversation/Submission/Task 并触发原恢复流程 | PASS（恢复被执行，但未成功完成） |
+| 恢复至 completed | FAIL：MODEL_ACCOUNTING_UNCERTAIN |
+| 已提交读取未重复、fixture SHA 不变 | PASS |
+| 预算账本连续且不重置 | PASS；1 confirmed + 1 uncertain，后续请求 fail-closed |
+| 本次真实费用 | UNKNOWN；首个 SDK cost=0 不作为零费用证据，第二条无 usage |
+
+结论：R8 取得真实 checkpoint 与同一 Task 恢复尝试证据，但真实成功恢复验收仍 BLOCKED。旧 R5 uncertain 账本完整保留；R8 新实例的 uncertain 条目亦保留。没有执行额外真实模型请求，没有修改业务源码或 checkpoint 内容。Issue #16 继续 OPEN/BLOCKED，不解锁 #18。
