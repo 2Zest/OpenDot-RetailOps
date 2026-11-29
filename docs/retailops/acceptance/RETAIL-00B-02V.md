@@ -212,3 +212,36 @@ npm fixture suite 退出码 0 只证明锁定 SDK adapter 的模拟路径正常�
 - 全量命令 npm test -- --run：退出码 1。566 个测试文件：545 通过、8 失败、13 跳过；3,912 项：3,864 通过、4 失败、44 跳过。失败文件为五个 Hono 导入套件（cloud-goal-admission、device-nodes、routes-personal-goals、github-goals、routes-team-overview）、browser-target-policy 跨进程锁时序、pocket-features 通知文案，以及 brand-assets PNG/ICNS 摘要。与既有固定集成基线对照中记录的 8 个失败文件及失败签名一致；未改动断言或跳过测试。完整输出留存于 /tmp/retail-00b-02v-r4-full-test.log。
 - 合成产品入口曾验证只读 Durable 模式的工具/预算边界与账本重启持久性，但不能证明真实模型调用、原生 Checkpoint 或同一 Run 恢复。专属实例当前仅监听 127.0.0.1:39477，管理员初始化及 Provider 配置仍待用户通过该实例安全 UI 完成；本轮没有创建真实 Durable Run、没有发出真实 Provider 请求，也没有中断服务或访问原 Home 数据。
 - 因真实 DeepSeek Run、原生 checkpoint commit、专属进程安全中断、同一 Task/Run 原生恢复、重复副作用及取消/失败/uncertain 状态均未验证，#16 保持 OPEN/BLOCKED，PR #98 保持 OPEN（非 Draft）；不解锁 #18。
+
+## 2026-11-29 R5：DeepSeek Durable 实跑与 checkpoint 恢复结果
+
+### 隔离环境与 Provider
+
+- 仅在本 worktree 的 loopback 产品实例运行：127.0.0.1:39477，重启后 /api/health 返回 healthy；服务进程的 HOME、XDG、Claude 配置路径均在 data/retailops/00b-02v/home，未读取原 Home。Node v24.22.3；模式为 MINICLAW_DURABLE_RUNTIME=true 与 MINICLAW_DURABLE_VALIDATION_MODE=readonly_fixture。
+- 通过隔离实例安全 UI 配置的 Provider 为 DeepSeek Anthropic endpoint（https://api.deepseek.com/anthropic），Model ID deepseek-flash。未读取或记录 API Key。模型价格/协议参考 [DeepSeek 官方模型与价格页](https://api-docs.deepseek.com/quick_start/pricing/)，该页将 deepseek-flash 映射至 V4.1-Flash-1017，并列出 Anthropic endpoint 与工具调用支持。
+- Product Runtime 元数据核实 Session 38eaa686-33d8-40d4-a709-8a9b499716fb 的 runtime_kind=pi-durable、workspace web:main、conversation 1。原生 Pi Durable SQLite 文件权限为 0600，路径 data/db/durable-sessions/38eaa686-33d8-40d4-a709-8a9b499716fb.sqlite。该数据库与专属预算账本均为本机隔离运行数据，未提交。
+
+### 已完成的真实模型 Run
+
+- 产品 UI 经同一 Durable Session 提交专用 fixture 读取任务。Native SQLite 记录链：Submission 9 → generation Task 10 → generation 产生的三个 read_workspace_file toolCall → tool Tasks 13/14/15 与对应 tool-result Entries 16/17/18 → generation Task 19 → Submission 9 状态 done。模型可见并实际调用的工具均为 read_workspace_file；这不是强制注入的工具调用序列。
+- 模型实际读取 fixture-a.txt、fixture-b.txt，并请求一次 missing-fixture.txt；工具返回真实 ENOENT 错误，后续模型响应继续完成。无 Write/Edit/Shell 调用。Fixture 前后 SHA-256 未变：A 1b755966262bd32b98be8668b84ba2e6aeede9a18a2d3614f94ac04b86411ea6，B b37948eb96da6e1cf9beb5fb2e64d78593981e1e35464de0ad784337d95278a7。
+- 首轮真实模型调用产生 2 个已确认 Provider 请求。随后第二个任务的首个 read_workspace_file 也完成并写入 Native Entry 27（tool Task 26）。因此真实模型自主工具调用和错误回流已通过；正式产品入口、Session 绑定、Native SQLite 持久化及只读 fixture 执行已获得真实运行证据。
+
+### 持久化预算与费用
+
+- 实例级账本路径为 data/db/retailops/00b-02v/model-budgets/instance.json，权限 0600；跨 Session、实例级累计。共创建 4 个预算调用项：3 个 confirmed，1 个 uncertain。已确认 usage 合计：未缓存输入 848、输出 437、缓存读 1,280、缓存写 0 Token；另一次保留输入估算 3,361、输出预留 256 Token，但没有有效 usage，不能伪造实际消耗。
+- 按官方价格页在 2026-11-29（周日，页面列明周末为 off-peak）计算，3 个已确认调用的列表价估算为约 $0.00039324：848 × $0.15/1M 未缓存输入 + 1,280 × $0.003/1M 缓存命中 + 437 × $0.60/1M 输出。不是 Provider 发票或强制费用上限。第 4 个 uncertain 调用的实际用量与费用保持 UNKNOWN；历史 #8 未知费用仍单独保持 UNKNOWN。虽然授权额度为最多 12 次请求、估算输入 20,000、输出 4,000 Token，本地账本遇到 uncertain 后 fail-closed，未清账或重置。
+- 通用 usage_records 与 usage_events 在本次查询时均为 0；本次 Durable 验收用量来自专属 durable-validation-budget 账本。没有将空的通用表解释为零费用，也没有重复计量。
+
+### Checkpoint、中断与恢复
+
+- 真实任务 2 在 Entry 27 与 tool Task 26 已提交后，Native SQLite 中出现后续 generation Task 28（当时状态 running），Submission 23 为 placed。计划中的 watcher 观察到三个账本项已确认后发送了仅针对隔离 Node PID 155710 的 SIGTERM；随后实际账本出现第 4 项并转为 uncertain，无 usage。说明 watcher 的“读取账本→发信号”之间存在竞态，不能声称是在无模型请求在途时完成安全中断。
+- 重新启动同一 worktree、端口、数据目录、Session 与 Native SQLite 后，服务健康检查恢复；原 Task 28 转为 terminal，Submission 23 为 unanswered，产品输入状态 failed。恢复后预算仍是 4 项（3 confirmed / 1 uncertain），没有新增调用项；tool-result 总数保持 4，Task 26 的已完成读取没有重复执行。此结果证明 Native 数据留存、恢复启动及未决预算 fail-closed，但不证明同一 Run 成功继续至 completed。
+- 由于预算账本存在不可确认的第 4 请求，停止真实模型调用；不得重试、删除账本或将其计作未使用。独立服务在验证后恢复为 loopback 健康状态，未影响 39476 的 #8 实例或其他容器。
+
+### 本节点结论与剩余验收
+
+- 产品入口真实 DeepSeek 工具调用、双 fixture 读取、缺失文件错误回流、Session/Native Entry 留存与文件未变：PASS。
+- 原生 checkpoint 已落盘：PASS；安全无请求在途的中断：FAIL（watcher 竞态）；同一 Run 原生恢复到成功终态：BLOCKED/FAIL；未重复执行已完成只读工具：PASS。
+- 重复请求幂等、真实取消、独立模型失败终态及可判定的 provider usage 不确定场景：NOT RUN 或因本次中断出现的 uncertain 不能替代它们。预算不确定状态阻止后续真实请求；要继续需另行创建新隔离实例及新预算，并先修复/演练中断协调方式，不得重用或清除此账本。
+- 真实 Durable 必需节点未全部通过，Issue #16、PR #98 保持 OPEN/BLOCKED，不标 DONE、不解锁 #18。R5 未修改业务源码、测试断言、依赖、锁文件、数据库结构或 Runtime。
