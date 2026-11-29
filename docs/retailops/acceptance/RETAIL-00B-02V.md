@@ -211,4 +211,4 @@ npm fixture suite 退出码 0 只证明锁定 SDK adapter 的模拟路径正常�
 - npm run typecheck：退出码 0；npm run build：退出码 0；npm run docs:check：退出码 0（294 篇 Markdown）；Prettier 和 git diff --check：退出码 0。
 - 全量命令 npm test -- --run：退出码 1。566 个测试文件：545 通过、8 失败、13 跳过；3,912 项：3,864 通过、4 失败、44 跳过。失败文件为五个 Hono 导入套件（cloud-goal-admission、device-nodes、routes-personal-goals、github-goals、routes-team-overview）、browser-target-policy 跨进程锁时序、pocket-features 通知文案，以及 brand-assets PNG/ICNS 摘要。与既有固定集成基线对照中记录的 8 个失败文件及失败签名一致；未改动断言或跳过测试。完整输出留存于 /tmp/retail-00b-02v-r4-full-test.log。
 - 合成产品入口曾验证只读 Durable 模式的工具/预算边界与账本重启持久性，但不能证明真实模型调用、原生 Checkpoint 或同一 Run 恢复。专属实例当前仅监听 127.0.0.1:39477，管理员初始化及 Provider 配置仍待用户通过该实例安全 UI 完成；本轮没有创建真实 Durable Run、没有发出真实 Provider 请求，也没有中断服务或访问原 Home 数据。
-- 因真实 DeepSeek Run、原生 checkpoint commit、专属进程安全中断、同一 Task/Run 原生恢复、重复副作用及取消/失败/uncertain 状态均未验证，#16 保持 OPEN/BLOCKED，PR #98 保持 Draft；不解锁 #18。
+- 因真实 DeepSeek Run、原生 checkpoint commit、专属进程安全中断、同一 Task/Run 原生恢复、重复副作用及取消/失败/uncertain 状态均未验证，#16 保持 OPEN/BLOCKED，PR #98 保持 OPEN（非 Draft）；不解锁 #18。
