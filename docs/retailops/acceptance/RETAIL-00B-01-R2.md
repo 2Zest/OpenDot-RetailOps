@@ -2,7 +2,7 @@
 
 ## 当前结论
 
-**PARTIAL。** Relay 并发控制、usage 统计、Pi SDK 协议适配和 Docker 生命周期已完成定向修订；合成上游的自动化、构建、类型检查及隔离容器冒烟通过。全量测试仍有 8 个已记录的基线失败文件。尚未通过隔离产品入口向 DeepSeek 发起真实模型调用，因此 #8 的模型自主多步只读验收仍为 **BLOCKED / NOT_RUN**。
+**PARTIAL。** Relay 并发控制、usage 统计、Pi SDK 协议适配和 Docker 生命周期已完成定向修订；合成上游的自动化、构建、类型检查及隔离容器冒烟通过。全量测试有 8 个失败文件，与已记录的历史失败签名相同；本次未在当前集成基线单独复跑这些用例。尚未通过隔离产品入口向 DeepSeek 发起真实模型调用，因此 #8 的模型自主多步只读验收仍为 **BLOCKED / NOT_RUN**。
 
 - PR：[#100](https://github.com/2Zest/OpenDot-RetailOps/pull/100)，目标 `develop/retailops`。
 - 本轮修订起点：`f22c078c809c297202ea6043f361ff1a0e42e033`。
@@ -51,7 +51,7 @@ PR [#97](https://github.com/2Zest/OpenDot-RetailOps/pull/97) 的历史 HEAD 为 
 | `npm run docs:check`                                                                                           | 293 份 Markdown 通过                                                                                            |      0 |
 | `git diff --check`                                                                                             | 通过                                                                                                            |      0 |
 
-全量失败文件与 #7 N5 已在基线及 PR 定向复现的已知签名一致：`cloud-goal-admission`、`routes-personal-goals`、`device-nodes`、`github-goals`、`routes-team-overview` 五个 Hono 导入失败；`browser-target-policy` 跨进程锁 150ms 时序断言；`pocket-features` 通知文案断言；`brand-assets` PNG/ICNS 摘要断言。历史基线对照记录见 `docs/retailops/acceptance/RETAIL-00F-N2-N6.md`。本次不改这些源码/测试或图标，不把全量退出码 1 描述为通过，也不扩大已批准基线例外。
+全量失败文件为 `cloud-goal-admission`、`routes-personal-goals`、`device-nodes`、`github-goals`、`routes-team-overview` 五个 Hono 导入失败，`browser-target-policy` 跨进程锁 150ms 时序断言，`pocket-features` 通知文案断言及 `brand-assets` PNG/ICNS 摘要断言。它们与历史记录中的失败签名一致；历史基线对照记录见 `docs/retailops/acceptance/RETAIL-00F-N2-N6.md`。本次未在当前集成基线单独复跑失败用例，因此不将该相似性当作当前基线证明。没有修改这些源码/测试或图标，也没有改动或跳过断言；全量退出码 1 保持为失败。
 
 ## Docker Relay 生命周期冒烟（合成 Provider）
 
