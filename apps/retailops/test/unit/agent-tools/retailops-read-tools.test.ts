@@ -14,6 +14,10 @@ import {
   fixturePolicy,
   fixtureProduct,
   freshHistoryRecord,
+  simulatedMarkdownBatch,
+  simulatedMarkdownEvidence,
+  simulatedMarkdownPolicy,
+  simulatedMarkdownSnapshot,
 } from '../../fixtures/agent-tools/retailops-read-fixtures.js';
 
 const names = [
@@ -26,6 +30,7 @@ function setup(
   options: {
     products?: readonly unknown[];
     batches?: readonly unknown[];
+    policies?: readonly unknown[];
     evidence?: readonly unknown[];
     historyRows?: readonly PublicHistoryRecordWithProvenance[];
     canReadProduct?: (product: { id: string }) => boolean;
@@ -47,6 +52,14 @@ function setup(
   const batches = new Map(
     (options.batches ?? [fixtureBatch]).map((x) => [
       (x as { id: string }).id,
+      x,
+    ]),
+  );
+  const policies = new Map(
+    (options.policies ?? [fixturePolicy]).map((x) => [
+      (x as { id: string; revision: string }).id +
+        ':' +
+        (x as { revision: string }).revision,
       x,
     ]),
   );
@@ -90,9 +103,7 @@ function setup(
     },
     policies: {
       findByIdAndRevision: vi.fn((id: string, rev: string) =>
-        id === fixturePolicy.id && rev === fixturePolicy.revision
-          ? fixturePolicy
-          : undefined,
+        policies.get(id + ':' + rev),
       ),
       save: vi.fn(() => {
         calls.saves++;
@@ -398,6 +409,91 @@ describe('RETAIL-04 server-side read tools', () => {
       }),
     ).toMatchObject({ status: 'REJECTED', code: 'NOT_FOUND' });
     expect(resolverCalls).toBe(0);
+  });
+
+  it('calculates a trusted synthetic markdown snapshot and labels all inputs SIMULATED', async () => {
+    const { tools, calls } = setup({
+      batches: [simulatedMarkdownBatch],
+      policies: [simulatedMarkdownPolicy],
+      evidence: [simulatedMarkdownEvidence],
+      markdownSnapshotResolver: async () => simulatedMarkdownSnapshot,
+    });
+    const result = (await getTool(tools, names[3]).execute({
+      batchId: simulatedMarkdownBatch.id,
+      policyId: simulatedMarkdownPolicy.id,
+      policyRevision: simulatedMarkdownPolicy.revision,
+    })) as {
+      status: string;
+      dataClassification: string;
+      sourceKinds: string[];
+      result: { status: string; candidates: unknown[] };
+    };
+    expect(result).toMatchObject({
+      status: 'PROPOSAL',
+      dataClassification: 'SIMULATED',
+      sourceKinds: ['SIMULATED'],
+      result: { status: 'CALCULATED' },
+    });
+    expect(result.result.candidates).toHaveLength(1);
+    expect(calls.saves).toBe(0);
+  });
+
+  it('rejects a trusted resolver snapshot whose entity payload differs from the authorized batch or policy version', async () => {
+    const changedBatch = {
+      ...simulatedMarkdownBatch,
+      stockBalance: {
+        ...simulatedMarkdownBatch.stockBalance,
+        physicalOnHand: { value: '9', unitCode: 'EACH' },
+        availableToSell: { value: '7', unitCode: 'EACH' },
+      },
+    };
+    const { tools } = setup({
+      batches: [simulatedMarkdownBatch],
+      policies: [simulatedMarkdownPolicy],
+      evidence: [simulatedMarkdownEvidence],
+      markdownSnapshotResolver: async () => ({
+        ...simulatedMarkdownSnapshot,
+        batch: changedBatch,
+      }),
+    });
+    expect(
+      await getTool(tools, names[3]).execute({
+        batchId: simulatedMarkdownBatch.id,
+        policyId: simulatedMarkdownPolicy.id,
+        policyRevision: simulatedMarkdownPolicy.revision,
+      }),
+    ).toMatchObject({
+      status: 'REJECTED',
+      code: 'DATA_SOURCE_UNAVAILABLE',
+    });
+
+    const changedPolicy = {
+      ...simulatedMarkdownPolicy,
+      evidenceIds: ['evidence-altered-version'],
+    };
+    const policyMismatch = setup({
+      batches: [simulatedMarkdownBatch],
+      policies: [simulatedMarkdownPolicy],
+      evidence: [simulatedMarkdownEvidence],
+      markdownSnapshotResolver: async () => ({
+        ...simulatedMarkdownSnapshot,
+        policy: changedPolicy,
+        inputSnapshot: {
+          ...simulatedMarkdownSnapshot.inputSnapshot,
+          policyEvidenceIds: changedPolicy.evidenceIds,
+        },
+      }),
+    });
+    expect(
+      await getTool(policyMismatch.tools, names[3]).execute({
+        batchId: simulatedMarkdownBatch.id,
+        policyId: simulatedMarkdownPolicy.id,
+        policyRevision: simulatedMarkdownPolicy.revision,
+      }),
+    ).toMatchObject({
+      status: 'REJECTED',
+      code: 'DATA_SOURCE_UNAVAILABLE',
+    });
   });
 
   it('does not accept model-supplied markdown inputs or fabricate trusted price sources', async () => {

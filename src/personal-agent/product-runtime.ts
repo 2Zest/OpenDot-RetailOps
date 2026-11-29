@@ -68,7 +68,18 @@ import {
   type ConversationId,
   type SubmissionId,
 } from '@earendil-works/pi-durable';
-import { STORE_DIR } from '../config.js';
+import { DATA_DIR, STORE_DIR } from '../config.js';
+import {
+  createRetailOpsReadTools,
+  openRetailOpsDatabase,
+  SqliteBatchRepository,
+  SqliteDraftRepository,
+  SqliteEvidenceRepository,
+  SqliteOperationRepository,
+  SqlitePolicyRepository,
+  SqliteProductRepository,
+  SqlitePublicHistoryRepository,
+} from '../../apps/retailops/dist/index.js';
 import {
   getAgent,
   getRegisteredGroup,
@@ -245,6 +256,104 @@ import {
   recordCloudHandoffControlFence,
   getBotHandoffAssociationBySession,
 } from '../bot-groups/handoff-store.js';
+
+type RetailOpsReadDatabase = ReturnType<typeof openRetailOpsDatabase>;
+let retailOpsReadDatabase: RetailOpsReadDatabase | undefined;
+
+function retailOpsReadStoreAllowlist(): number[] | undefined {
+  const raw = process.env.MINICLAW_RETAILOPS_READ_STORE_IDS;
+  if (raw === undefined || raw.trim() === '') return undefined;
+  if (!/^(?:0|[1-9]\d*)(?:,(?:0|[1-9]\d*))*$/u.test(raw))
+    throw new Error('RetailOps read store allowlist configuration rejected');
+  const ids = raw.split(',').map(Number);
+  if (
+    ids.length === 0 ||
+    ids.some((id) => !Number.isSafeInteger(id) || id < 0) ||
+    new Set(ids).size !== ids.length
+  )
+    throw new Error('RetailOps read store allowlist configuration rejected');
+  return ids;
+}
+
+function retailOpsReadDb(): RetailOpsReadDatabase {
+  if (retailOpsReadDatabase) return retailOpsReadDatabase;
+  const directory = path.resolve(DATA_DIR, 'retailops');
+  const file = path.join(directory, 'retailops.sqlite');
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const directoryStat = fs.lstatSync(directory);
+  if (
+    !directoryStat.isDirectory() ||
+    directoryStat.isSymbolicLink() ||
+    fs.realpathSync(directory) !== directory ||
+    (directoryStat.mode & 0o077) !== 0 ||
+    (typeof process.getuid === 'function' &&
+      directoryStat.uid !== process.getuid())
+  )
+    throw new Error('RetailOps read database directory boundary rejected');
+  const existed = fs.existsSync(file);
+  if (existed) {
+    const fileStat = fs.lstatSync(file);
+    if (
+      !fileStat.isFile() ||
+      fileStat.isSymbolicLink() ||
+      (fileStat.mode & 0o077) !== 0 ||
+      (typeof process.getuid === 'function' &&
+        fileStat.uid !== process.getuid())
+    )
+      throw new Error('RetailOps read database file boundary rejected');
+  }
+  const database = openRetailOpsDatabase(file);
+  try {
+    if (!existed) fs.chmodSync(file, 0o600);
+    retailOpsReadDatabase = database;
+    return database;
+  } catch (error) {
+    database.close();
+    throw error;
+  }
+}
+
+function activeRetailOpsAdmin(ownerId: string): boolean {
+  const user = getUserById(ownerId);
+  return user?.status === 'active' && user.role === 'admin';
+}
+
+function createRetailOpsPiParameters(name: string) {
+  const dateWindow = () =>
+    Type.Object({
+      start: Type.String(),
+      end: Type.String(),
+    });
+  switch (name) {
+    case 'retailops_get_product':
+      return Type.Object({
+        productId: Type.String({ minLength: 1, maxLength: 128 }),
+      });
+    case 'retailops_get_batch':
+      return Type.Object({
+        batchId: Type.String({ minLength: 1, maxLength: 128 }),
+      });
+    case 'retailops_estimate_demand':
+      return Type.Object({
+        storeId: Type.Number({ minimum: 0 }),
+        skuId: Type.Number({ minimum: 0 }),
+        method: Type.Union([
+          Type.Literal('HISTORICAL_MEAN'),
+          Type.Literal('NO_STOCKOUT_DAY_MEAN'),
+        ]),
+        sourceWindow: dateWindow(),
+        targetWindow: dateWindow(),
+      });
+    case 'retailops_measure_markdown':
+      return Type.Object({
+        batchId: Type.String({ minLength: 1, maxLength: 128 }),
+        policyId: Type.String({ minLength: 1, maxLength: 128 }),
+        policyRevision: Type.String({ minLength: 1, maxLength: 128 }),
+      });
+    default:
+      throw new Error('Unknown RetailOps read tool registration');
+  }
+}
 
 type Owner = {
   adapter: PiDurableRuntimeAdapter;
@@ -1458,7 +1567,61 @@ export class ProductRuntimeService {
         };
       },
     });
-    const productTools = [read, artifact, personalMemory, devices, deviceRead];
+    const retailOpsTools = (() => {
+      const storeIds = retailOpsReadStoreAllowlist();
+      if (!storeIds || !activeRetailOpsAdmin(runtime.owner_user_id)) return [];
+      const database = retailOpsReadDb();
+      const repositories = {
+        products: new SqliteProductRepository(database),
+        batches: new SqliteBatchRepository(database),
+        policies: new SqlitePolicyRepository(database),
+        evidence: new SqliteEvidenceRepository(database),
+        drafts: new SqliteDraftRepository(database),
+        operations: new SqliteOperationRepository(database),
+      };
+      const definitions = createRetailOpsReadTools({
+        repositories,
+        publicHistory: new SqlitePublicHistoryRepository(database),
+        asOf: () => ({
+          basis: 'INSTANT',
+          value: new Date().toISOString(),
+        }),
+        allowedStoreIds: storeIds,
+        canReadProduct: () => activeRetailOpsAdmin(runtime.owner_user_id),
+        canReadBatch: () => activeRetailOpsAdmin(runtime.owner_user_id),
+        canReadPolicy: () => activeRetailOpsAdmin(runtime.owner_user_id),
+      });
+      return definitions.map((definition) =>
+        defineTool({
+          name: definition.name,
+          description: definition.description,
+          parameters: createRetailOpsPiParameters(definition.name),
+          replay: 'safe',
+          async execute(args, api, context) {
+            const verify = await authorizeTool(definition.name, api);
+            if (!activeRetailOpsAdmin(runtime.owner_user_id))
+              throw new Error('RETAILOPS_READ_AUTHORITY_REVOKED');
+            const result = await definition.execute(args, {
+              signal: context.abortSignal,
+            });
+            verify();
+            if (!activeRetailOpsAdmin(runtime.owner_user_id))
+              throw new Error('RETAILOPS_READ_AUTHORITY_REVOKED');
+            return {
+              output: [{ type: 'text' as const, text: JSON.stringify(result) }],
+            };
+          },
+        }),
+      );
+    })();
+    const productTools = [
+      read,
+      artifact,
+      personalMemory,
+      devices,
+      deviceRead,
+      ...retailOpsTools,
+    ];
     const selectBaseTools = () => {
       const capabilities = memberSessionLease(sessionId)
         ? (JSON.parse(

@@ -208,6 +208,22 @@ function validateTrustedConfig(config: RetailOpsReadToolConfig): void {
   }
 }
 
+function canonicalJson(value: unknown): string {
+  if (value === undefined) return 'undefined';
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value))
+    return '[' + value.map((entry) => canonicalJson(entry)).join(',') + ']';
+  const record = value as Record<string, unknown>;
+  return (
+    '{' +
+    Object.keys(record)
+      .sort()
+      .map((key) => JSON.stringify(key) + ':' + canonicalJson(record[key]))
+      .join(',') +
+    '}'
+  );
+}
+
 function manifestSummary(manifest: {
   readonly dataset: string;
   readonly datasetRevision: string;
@@ -607,19 +623,47 @@ export function createRetailOpsReadTools(
         const validated = markdownCalculationInputSchema.safeParse(snapshot);
         if (
           !validated.success ||
-          validated.data.batch.id !== batch.id ||
-          validated.data.policy.id !== policy.id ||
-          validated.data.policy.revision !== policy.revision ||
-          JSON.stringify(validated.data.asOf) !==
-            JSON.stringify(calculationAsOf)
+          canonicalJson(validated.data.batch) !== canonicalJson(batch) ||
+          canonicalJson(validated.data.policy) !== canonicalJson(policy) ||
+          canonicalJson(validated.data.asOf) !== canonicalJson(calculationAsOf)
         ) {
           return failure(
             'DATA_SOURCE_UNAVAILABLE',
             'The trusted snapshot is incomplete or does not match the requested batch and policy revision.',
           );
         }
+        const calculationSources = [
+          validated.data.scenario.source,
+          validated.data.inputSnapshot.source,
+          validated.data.basePrice.source,
+          validated.data.unitCost.source,
+          validated.data.discountPolicy.source,
+          validated.data.discountList.source,
+          validated.data.marginConstraint.kind === 'MIN_CONTRIBUTION_PER_UNIT'
+            ? validated.data.marginConstraint.minimumContribution.source
+            : validated.data.marginConstraint.source,
+          ...validated.data.discountList.candidates.flatMap((candidate) => [
+            candidate.demandSource,
+            candidate.lossSource,
+          ]),
+        ];
+        const entityEvidence = [...batch.evidenceIds, ...policy.evidenceIds]
+          .map((id) => config.repositories.evidence.findById(id))
+          .filter((evidence): evidence is Evidence => evidence !== undefined);
+        const sourceKinds = [
+          ...new Set([
+            ...calculationSources.map((source) => source.sourceKind),
+            ...entityEvidence.map((evidence) => evidence.sourceKind),
+          ]),
+        ];
         return {
           status: 'PROPOSAL',
+          dataClassification:
+            sourceKinds.length > 0 &&
+            sourceKinds.every((sourceKind) => sourceKind === 'SIMULATED')
+              ? ('SIMULATED' as const)
+              : ('MIXED_OR_NON_SIMULATED' as const),
+          sourceKinds,
           formulaVersion: 'retailops.markdown-calculation/0.1.0-proposal',
           result: calculateMarkdownCandidates(validated.data),
           businessApproval: 'REQUIRED',

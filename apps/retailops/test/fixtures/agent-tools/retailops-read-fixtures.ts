@@ -102,3 +102,140 @@ export const asOf = {
   value: '2026-11-29',
   timeZone: 'UTC',
 };
+
+export const simulatedMarkdownEvidence: Evidence = {
+  contractVersion: '0.3.0',
+  id: 'evidence-fixture-markdown-simulated',
+  snapshotId: 'snapshot-fixture-markdown-simulated',
+  locator: 'fixture/markdown-input',
+  observedAt: '2026-11-29T12:00:00Z',
+  sourceKind: 'SIMULATED',
+  scenarioId: 'scenario-fixture-markdown',
+  seed: 'fixture-seed-00f',
+  generatorVersion: 'fixture-generator-v1',
+};
+
+export const simulatedMarkdownBatch: Batch = {
+  ...fixtureBatch,
+  evidenceIds: [simulatedMarkdownEvidence.id],
+};
+
+export const simulatedMarkdownPolicy: Policy = {
+  ...fixturePolicy,
+  evidenceIds: [simulatedMarkdownEvidence.id],
+};
+
+const simulatedCalculationSource = (
+  dataMeaning: string,
+  bindings: Record<string, unknown> = {},
+) => ({
+  sourceKind: 'SIMULATED',
+  dataMeaning,
+  reference: 'fixture-simulated-' + dataMeaning.toLowerCase(),
+  evidenceIds: [simulatedMarkdownEvidence.id],
+  scenarioId: 'scenario-fixture-markdown',
+  scenarioVersion: 'scenario-v1',
+  methodVersion: 'fixture-generator-v1',
+  ...bindings,
+});
+
+const simulatedMoney = (minorUnits: string) => ({
+  minorUnits,
+  currencyCode: 'CNY',
+  minorUnitScale: 2,
+});
+const simulatedQuantity = (value: string) => ({
+  value,
+  unitCode: 'EACH',
+});
+
+/** Trusted, deterministic test snapshot. Every synthetic business input is marked SIMULATED. */
+export const simulatedMarkdownSnapshot = {
+  contractVersion: '0.3.0',
+  formulaVersion: 'retailops.markdown-calculation/0.1.0-proposal',
+  batch: simulatedMarkdownBatch,
+  asOf,
+  scenario: {
+    id: 'scenario-fixture-markdown',
+    version: 'scenario-v1',
+    source: simulatedCalculationSource('SCENARIO'),
+    observedWindow: {
+      start: { basis: 'DATE_ONLY', value: '2026-11-01', timeZone: 'UTC' },
+      end: asOf,
+    },
+    simulationWindow: {
+      start: { basis: 'DATE_ONLY', value: '2026-11-30', timeZone: 'UTC' },
+      end: { basis: 'DATE_ONLY', value: '2026-12-15', timeZone: 'UTC' },
+    },
+  },
+  policy: simulatedMarkdownPolicy,
+  inputSnapshot: {
+    id: 'snapshot-fixture-markdown',
+    capturedAt: '2026-11-29T12:00:00Z',
+    asOf,
+    scenarioId: 'scenario-fixture-markdown',
+    scenarioVersion: 'scenario-v1',
+    batchId: simulatedMarkdownBatch.id,
+    batchEvidenceIds: simulatedMarkdownBatch.evidenceIds,
+    policyId: simulatedMarkdownPolicy.id,
+    policyRevision: simulatedMarkdownPolicy.revision,
+    policyEvidenceIds: simulatedMarkdownPolicy.evidenceIds,
+    evidenceIds: [simulatedMarkdownEvidence.id],
+    source: simulatedCalculationSource('BATCH_SNAPSHOT'),
+  },
+  basePrice: {
+    value: simulatedMoney('700'),
+    source: simulatedCalculationSource('UNIT_PRICE', {
+      unitCode: 'EACH',
+    }),
+  },
+  unitCost: {
+    value: simulatedMoney('500'),
+    source: simulatedCalculationSource('UNIT_COST', {
+      unitCode: 'EACH',
+    }),
+  },
+  discountPolicy: {
+    policyId: simulatedMarkdownPolicy.id,
+    policyRevision: simulatedMarkdownPolicy.revision,
+    maximumDiscount: simulatedMoney('100'),
+    minimumPrice: simulatedMoney('600'),
+    source: simulatedCalculationSource('POLICY_RULE', {
+      policyId: simulatedMarkdownPolicy.id,
+      policyRevision: simulatedMarkdownPolicy.revision,
+    }),
+  },
+  marginConstraint: {
+    kind: 'MIN_CONTRIBUTION_PER_UNIT',
+    minimumContribution: {
+      value: simulatedMoney('100'),
+      source: simulatedCalculationSource('POLICY_RULE', {
+        policyId: simulatedMarkdownPolicy.id,
+        policyRevision: simulatedMarkdownPolicy.revision,
+      }),
+    },
+  },
+  discountList: {
+    version: 'discount-list-simulated-v1',
+    policyId: simulatedMarkdownPolicy.id,
+    policyRevision: simulatedMarkdownPolicy.revision,
+    source: simulatedCalculationSource('POLICY_RULE', {
+      policyId: simulatedMarkdownPolicy.id,
+      policyRevision: simulatedMarkdownPolicy.revision,
+    }),
+    candidates: [
+      {
+        discountAmount: simulatedMoney('100'),
+        demandQty: simulatedQuantity('4'),
+        lossQty: simulatedQuantity('1'),
+        demandAssessment: 'ADEQUATE',
+        demandSource: simulatedCalculationSource('UNIT_COUNT', {
+          unitCode: 'EACH',
+        }),
+        lossSource: simulatedCalculationSource('UNIT_COUNT', {
+          unitCode: 'EACH',
+        }),
+      },
+    ],
+  },
+};
