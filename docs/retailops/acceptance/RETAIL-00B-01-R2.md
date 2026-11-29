@@ -8,7 +8,7 @@
 - 本轮修订起点：`f22c078c809c297202ea6043f361ff1a0e42e033`。
 - 集成基线：`f0b2a1bf97c68f24a6828936d05ed84f554974b5`。
 - Worktree：`/home/szz_user/projects/OpenDot-RetailOps-00B-01-R2-RELAY`。
-- 修改范围：Relay 脚本、宿主 Relay 类型适配、Relay 定向测试及本回执；未改 Runtime 权限策略、Dockerfile、依赖、lockfile、全局网络配置、数据库或业务功能。
+- PR #100 在本轮之前已包含 `src/container-runner.ts` 的任务级 Relay 集成。本轮 R1 增量修改 Relay 脚本、宿主 Relay 类型适配、两份 Relay 测试及本回执；未改 Runtime 权限策略、Dockerfile、依赖、lockfile、全局网络配置、数据库或业务功能。
 
 ## PR #97 原始阻塞快照（历史证据）
 
