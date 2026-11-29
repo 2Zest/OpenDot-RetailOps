@@ -168,6 +168,24 @@ describe('readonly validation model relay lifecycle', () => {
     expect(built.customEnv).toEqual({});
   });
 
+  it('maps the isolated Provider Auth Token to the pinned DeepSeek relay credential', () => {
+    const relayToken = 'r'.repeat(43);
+    const built = buildReadonlyRelayRunnerProvider(
+      providerConfig({
+        anthropicApiKey: '',
+        anthropicAuthToken: upstreamTestKey,
+      }),
+      'http://retailops-model-relay-0123456789ab:' +
+        RETAILOPS_MODEL_RELAY_PORT +
+        '/anthropic',
+      relayToken,
+    );
+
+    expect(built.config.anthropicApiKey).toBe(relayToken);
+    expect(built.config.anthropicAuthToken).toBe('');
+    expect(built.config.anthropicApiKey).not.toBe(upstreamTestKey);
+  });
+
   it('rejects non-approved provider hosts, models, auth modes, and relay endpoints', () => {
     expect(() =>
       buildReadonlyRelayRunnerProvider(
@@ -193,7 +211,15 @@ describe('readonly validation model relay lifecycle', () => {
         'http://retailops-model-relay-0123456789ab:43118/anthropic',
         'r'.repeat(43),
       ),
-    ).toThrow(/alternate authentication/u);
+    ).toThrow(/exactly one DeepSeek API key/u);
+
+    expect(() =>
+      buildReadonlyRelayRunnerProvider(
+        providerConfig({ claudeCodeOauthToken: 'oauth-token' }),
+        'http://retailops-model-relay-0123456789ab:43118/anthropic',
+        'r'.repeat(43),
+      ),
+    ).toThrow(/OAuth authentication modes/u);
 
     expect(() =>
       buildReadonlyRelayRunnerProvider(

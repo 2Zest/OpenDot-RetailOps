@@ -136,26 +136,24 @@ function validateUpstreamProvider(config: ClaudeProviderConfig): string {
       'readonly_validation Relay accepts only model deepseek-flash',
     );
   }
+  const configuredKeys = [config.anthropicApiKey, config.anthropicAuthToken]
+    .filter((value): value is string => typeof value === 'string')
+    .filter((value) => value.trim().length > 0);
   if (
-    typeof config.anthropicApiKey !== 'string' ||
-    config.anthropicApiKey.trim().length === 0 ||
-    config.anthropicApiKey.length > 4096 ||
-    /[\r\n]/u.test(config.anthropicApiKey)
+    configuredKeys.length !== 1 ||
+    configuredKeys[0]!.length > 4096 ||
+    /[\r\n]/u.test(configuredKeys[0]!)
   ) {
     throw new Error(
-      'readonly_validation Relay requires an API key configured in the isolated Provider settings',
+      'readonly_validation Relay requires exactly one DeepSeek API key in the isolated Provider settings',
     );
   }
-  if (
-    config.anthropicAuthToken ||
-    config.claudeCodeOauthToken ||
-    config.claudeOAuthCredentials
-  ) {
+  if (config.claudeCodeOauthToken || config.claudeOAuthCredentials) {
     throw new Error(
-      'readonly_validation Relay rejects alternate authentication modes',
+      'readonly_validation Relay rejects ambiguous or OAuth authentication modes',
     );
   }
-  return config.anthropicApiKey.trim();
+  return configuredKeys[0]!.trim();
 }
 
 export function buildReadonlyRelayRunnerProvider(
