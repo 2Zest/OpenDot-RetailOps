@@ -529,39 +529,40 @@ export function createRetailOpsReadTools(
           'Trusted price/cost/scenario sources are not configured; no model-supplied values are accepted.',
         );
       let batch: Batch | undefined;
+      let policy: Policy | undefined;
       try {
         batch = config.repositories.batches.findById(args.batchId);
+        if (!batch || !config.canReadBatch(batch))
+          return failure(
+            'NOT_FOUND',
+            'The requested batch does not exist in the authorized scope.',
+          );
+        const product = config.repositories.products.findById(batch.productId);
+        if (!product)
+          return failure(
+            'DATA_INTEGRITY_ERROR',
+            'The batch refers to a missing product.',
+          );
+        if (!config.canReadProduct(product))
+          return failure(
+            'NOT_FOUND',
+            'The requested batch does not exist in the authorized scope.',
+          );
+        policy = config.repositories.policies.findByIdAndRevision(
+          args.policyId,
+          args.policyRevision,
+        );
+        if (!policy || !config.canReadPolicy(policy))
+          return failure(
+            'NOT_FOUND',
+            'The exact policy revision does not exist in the authorized scope.',
+          );
       } catch {
         return failure(
           'DATA_INTEGRITY_ERROR',
-          'The requested batch failed validation.',
+          'The batch, product or policy could not be validated.',
         );
       }
-      if (!batch || !config.canReadBatch(batch))
-        return failure(
-          'NOT_FOUND',
-          'The requested batch does not exist in the authorized scope.',
-        );
-      const product = config.repositories.products.findById(batch.productId);
-      if (!product)
-        return failure(
-          'DATA_INTEGRITY_ERROR',
-          'The batch refers to a missing product.',
-        );
-      if (!config.canReadProduct(product))
-        return failure(
-          'NOT_FOUND',
-          'The requested batch does not exist in the authorized scope.',
-        );
-      const policy = config.repositories.policies.findByIdAndRevision(
-        args.policyId,
-        args.policyRevision,
-      );
-      if (!policy || !config.canReadPolicy(policy))
-        return failure(
-          'NOT_FOUND',
-          'The exact policy revision does not exist in the authorized scope.',
-        );
       let calculationAsOf: AsOf;
       try {
         calculationAsOf = trustedAsOf(config);
