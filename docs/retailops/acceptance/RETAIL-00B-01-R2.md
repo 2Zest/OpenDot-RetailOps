@@ -191,3 +191,15 @@ Relay 边界已经批准，但缺少确切非敏感 Provider 主机和官方模�
 **R01 完成建议**：当前只能确认“隔离只读 Runtime 底座已由 #7 在合成 Provider 下通过”；Issue #2 的 R01 真实模型补测仍未完成。建议 Issue #2 保持原状态，等受控 Relay 获批、Provider/模型固定并且真实模型运行证据通过后再评估完成，不以本回执单独建议关闭 #2。
 
 审核者及时间：待主控 Review。
+
+---
+
+## 隔离产品入口准备补充（2026-11-29）
+
+为等待用户在产品 UI 安全录入轮换后的 Provider 凭据，建立了独立运行 worktree：`/home/szz_user/projects/OpenDot-RetailOps-00B-01-R2-RELAY-UI`，Detached HEAD `a5087cc30eadb3a9bd05dbdc56b190919c3db914`。运行源码与 PR #100 当前代码一致。此 worktree 的 data 起始为空；专用 HOME、XDG、Claude 外部目录、SQLite、Session/IPC、临时目录均位于该 worktree 的 `data/` 下。仅复用同一 Linux lockfile 安装的 Node 依赖与已成功构建的产物，没有复制 Windows node_modules，也没有拷贝任何数据目录。
+
+首次启动时没有覆盖 HOME/Claude 外部目录。插件扫描器尝试访问默认 `~/.claude/plugins/marketplaces`，得到 ENOENT；我立即停止服务。该路径访问没有读取目录内容或任何凭据，但这是一次不符合隔离要求的启动尝试，予以记录。随后显式将 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`、`EXTERNAL_CLAUDE_DIR`、npm cache 与 TMPDIR 指向专用 data 目录重新启动；插件扫描完成且 warnings=0。之后没有访问原 Home。
+
+当前实例环境固定为 `MINICLAW_HOST_PERMISSION_MODE=readonly_validation`、`MINICLAW_READONLY_VALIDATION_MODEL_RELAY=true`、`MINICLAW_CONTAINER_LIVE_SOURCE=true`、N1 镜像 `retailops/miniclaw-agent:00f`、端口 `39476` 且仅 loopback 监听。专用 Docker 网络 `retail00b01r2-20261129` 经 inspect 核实 `Internal=true`、当前容器数 0。首页 HTTP 200；`/api/health` 返回 healthy。两个只读 fixture SHA-256 分别为 `48fe0d820087ee0747cc8795f0d36355790b1f77224802e80319186172b97e6f`、`39e5809bb7f079327dde42c0df4fad5c4269eeaa44afef8450bbfd4b63cde900`。
+
+**产品入口现已待用户初始化/配置：** [http://localhost:39476/](http://localhost:39476/)。当前没有 Provider 配置、真实凭据或模型请求；尚未登录、创建 Dot、运行工具或测试会话持久化。请先在 Provider 侧撤销/轮换此前曾发在聊天中的凭据，然后只在此隔离实例的 Provider 设置界面输入新凭据。不要将密钥发送到聊天、命令行或 GitHub。用户输入后我将不读取其数据库或输出日志中的配置内容，只通过正式产品入口完成受限验收并记录脱敏运行证据。
