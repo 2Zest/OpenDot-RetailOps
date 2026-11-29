@@ -124,3 +124,30 @@ npm fixture suite 退出码 0 只证明锁定 SDK adapter 的模拟路径正常�
 - 本次没有访问 Provider 密钥、启动 Node Durable 服务、创建真实 Run、调用模型或中断进程。N1 仍 BLOCKED；真实 Run、原生 Checkpoint、中断及同一 Run 恢复均 NOT_RUN。Issue #16 保持 OPEN/BLOCKED；PR #98 继续作为阶段性阻塞证据，不关闭 Issue。
 
 源码依据：`src/personal-agent/product-model.ts`、`src/personal-agent/product-runtime.ts`、`src/personal-agent/durable-runtime.ts`、`src/personal-agent/durable-main.ts`。此次结论范围仅限代码路径；网络强制行为和真实恢复仍需运行时证据。
+
+## 2026-11-29 并行执行调度复核
+
+### N0 实际现场
+
+- PR #98 worktree/分支：`/home/szz_user/projects/OpenDot-RetailOps-00B-02V` / `feat/retail-00b-02v`；本轮起点 HEAD `394a4fa2f49b0f55be644ce752e94118c9cc88b5`。远端最新 `develop/retailops` 为 `49609d6f9c3a18b1c5ed023faccb76f6a2b9d987`，PR 当前仍 OPEN，Issue #16 为 OPEN/BLOCKED。PR 分支与最新 develop 的 merge-base 为 `a3bfec05308f2e94e52324525de7f24156883a1a`。
+- 本轮没有启动 #16 服务或 Durable Run，没有 Provider 请求、Run ID、Checkpoint 或运行数据。PR #98 worktree 运行数据目录 `data/` 当前不存在；端口 `39477` 未监听。未复制 #8 Provider 配置、数据库、密钥或运行数据。
+- 仅限专属实例的 Provider 目标冻结为 `https://api.deepseek.com/anthropic` / `deepseek-flash`。上限建议复用已批准的一次性额度：最多 12 个上游请求、输入估算 20,000 Token、输出 4,000 Token、峰值费用估算 $0.0108、无自动重试；这些是本地预算目标，不是 Provider 强制额度。现有 Durable 普通会话没有可确认的通用请求数/累计 Token 预算门，因此该额度尚不能被执行层强制。
+- 预期只使用专属 Host 实例与合成 fixture；固定 Provider 连接为宿主 Pi SDK 到官方 DeepSeek HTTPS endpoint。该宿主进程没有 OS/network namespace 级的域名出站白名单，不能声称具备网络层强制隔离。不得配置普通 Host Agent、生产工作区、MCP、设备或外部写入接口。
+
+### 发现的实际授权阻塞
+
+源码核对确认，普通 Durable 产品会话尚无按本任务固定为只读 fixture 工具的现成授权模式：
+
+- `src/personal-agent/product-runtime.ts` 注册 `read_workspace_file`、`create_approved_artifact`、`read_personal_memory`、设备命令及设备文件读取工具；`selectBaseTools()` 在没有 Member/Handoff 能力 grant 时拿到 `undefined`，于是不会过滤，所有基础工具定义都会交给 Durable Harness。外部 MCP 需另有 consent，但 artifact 工具仍可创建审批请求；不得用 Prompt 要求模型不调用来代替工具授权。
+- 同文件普通模型请求路径调用 `chargeGoalGeneration` / `chargeBotHandoffGeneration`，没有普通 Durable Session 的通用累计请求/Token 预算门。现有 30 分钟执行时限不能代替 12 请求/20,000 输入/4,000 输出的调用预算。
+- `MINICLAW_DURABLE_RUNTIME=true` 与 `MINICLAW_DURABLE_MAIN=true` 能将该专用进程的新 Host 主会话导向 Durable，但不会收窄工具集合或建立模型调用预算。因此现状不满足“仅使用无害 fixture”的冻结授权条件。
+
+这是一个真实产品授权与预算边界缺口，不是 Provider 网络依赖问题。本轮按要求停止在 N0，不启动 UI/服务、不要求用户输入密钥、不发出模型请求，也不改 Durable Runtime、通用工具授权或网络配置。
+
+### 最小解阻方案与当前节点
+
+需要先由主控批准为**仅专用验证实例可启用**的最小扩展：由宿主可信配置限定单个 Durable Session 只注册并执行 `read_workspace_file`，拒绝 artifact、memory、device、MCP 等其它工具；在现有 `meteredModelApi` 请求入口对该 Session 强制累计请求/Token 上限并禁用重试。复用原 Pi Durable Harness、模型 Provider 与 checkpoint，不增加第二个 Relay、不重写 Runtime；建议修改范围涉及共享 `src/personal-agent/product-runtime.ts` 及模型请求预算适配，超出当前 PR #98 文档范围，尚未实施。
+
+待安全边界获批并实现/验证后，才启动专属 loopback 实例 `127.0.0.1:39477`、安全 UI Provider 配置和 fixture workspace；用户须在该实例 UI 独立输入 DeepSeek 凭据。之后再执行真实 Run、在 checkpoint 已提交且无副作用在途时中断，并以同一 Run ID 原生恢复。不得从 #8 实例复制凭据。
+
+当前节点结论：N0 预检完成；N1 BLOCKED；N2–N5 NOT_RUN。Issue #16 继续 OPEN/BLOCKED，PR #98 仅追加本轮阻塞证据，未标记完成，不解锁 #18。
