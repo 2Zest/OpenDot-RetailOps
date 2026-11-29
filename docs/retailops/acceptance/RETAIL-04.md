@@ -23,6 +23,7 @@
 - npm --prefix apps/retailops test：20 个文件、202 项通过，退出码 0。包括四工具 schema/授权、非法参数、缺失数据、来源时效、历史数据范围、取消/超时、模拟临期测算正向场景，以及同 ID 批次内容不一致、同政策版本但 Evidence 不一致时的拒绝。
 - 合成正向临期场景只使用可信 SIMULATED 商品价格、成本、库存、需求及政策快照；没有将其描述为真实经营数据，也没有保存业务写入。
 - npm test -- --run tests/retailops-product-tools.test.ts：1 个文件、1/1 通过，退出码 0；检查可见工具集合不含 Shell、SQL、MCP、采购和写工具。
+- npm test -- --run tests/retailops-product-tools.test.ts tests/product-runtime-http.test.ts：2 个文件、2/2 通过，退出码 0。既有 product-runtime-http 用例验证合成 HTTP Provider 下的产品服务 Durable Submission 恢复回归；不代表真实模型恢复。
 - npm run typecheck：退出码 0。
 - npm run build：退出码 0。
 - npm run docs:check：退出码 0（295 篇 Markdown）。
