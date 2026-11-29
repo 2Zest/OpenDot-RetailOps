@@ -1,0 +1,59 @@
+# RETAIL-04 N0：执行范围冻结
+
+**状态：IN_PROGRESS**  
+**记录日期：2026-11-29**
+
+## 基线与依赖
+
+- 仓库：`2Zest/OpenDot-RetailOps`
+- 本地任务分支：`feat/retail-04`
+- 本地工作区：`/home/szz_user/projects/OpenDot-RetailOps-04`
+- 集成基线及 origin/develop/retailops：`e31ace16f0aa521e3230c504a04f52d3fb9860d4`
+- N0 检查时任务分支无未提交改动。
+- PR #100 已合并；Issue #8 为 CLOSED/DONE。
+- Issue #25 六项硬依赖均已 CLOSED/DONE 且对应 PR 已合并：#8/#100、#17/#99、#21/#90、#22/#91、#23/#92、#24/#101。依赖基线记录见任务 Issue 和 GitHub。
+- #8 的混合验收边界及 #17 的 MCP 逐次审批结论继续有效。本任务新增业务查询工具不改变 MCP 授权策略。
+
+## 现有接口与数据边界
+
+- RetailOps 契约版本为 `0.3.0`；包 `@opendot/retailops@0.1.0`，锁定 Zod `4.4.3`，仓库锁定 Pi SDK `0.84.2`。不升级依赖。
+- FreshRetailNet 固定数据修订为 `c374e85975c82816c495acfa904cc55ab14a47d3`；数据是供应方归一化销售额，不得解释为实体销售数量。
+- 需求估算版本为 `retailops.demand-estimation/0.1.0`；来源窗口、缺失日期、覆盖率和固定快照摘要应在结果中保留。
+- 临期测算版本为 `retailops.markdown-calculation/0.1.0-proposal`；输出是候选方案，不是调价执行指令。
+- 已有 Product、Batch、Evidence、Policy、Public History SQLite Repository 与 Repository Ports 可复用。产品、批次和库存按服务器端 ID 查询；历史数据必须限定 store、SKU、split、revision 和日期窗口，并返回导入来源/快照信息。
+- 测算输入必须由可信服务器端数据/快照组装并经既有严格 Schema 校验；不把模型自报的价格、库存、政策或来源当作权威数据。数据不存在时返回结构化缺失/不可计算结果。
+- 现有 `src/personal-agent/product-runtime.ts` 尚无 RetailOps 工具绑定；MCP 工具仍按原逐次授权机制处理。
+
+## 冻结的变更路径
+
+业务工具与包内测试先在 RetailOps 包实现；Runtime 接入必须复用原 Product Runtime 和 Pi 工具注册路径。
+
+本任务只允许修改：
+
+1. `apps/retailops/src/agent-tools/retailops-read-tools.ts`（新增：参数 Schema、服务器端读取/估算/测算适配及结构化错误）。
+2. `apps/retailops/test/unit/agent-tools/retailops-read-tools.test.ts`（新增：权限边界、参数拒绝、缺数据、来源时效、注入和超时测试）。
+3. `apps/retailops/test/fixtures/agent-tools/`（新增：专用、非敏感测试记录）。
+4. `src/personal-agent/product-runtime.ts`（后续唯一 Runtime 集成点；只注册本任务明确批准的只读工具及其精确目录/能力边界）。
+5. `tests/retailops-product-tools.test.ts`（新增：原产品入口、可见工具清单、实际调用与 Trace/错误回流集成测试）。
+6. `docs/retailops/acceptance/RETAIL-04-N0.md`（本回执）及 `docs/retailops/acceptance/RETAIL-04.md`（最终回执）。
+
+PR #98 / Issue #16 的现行改动仍占用共享文件 `src/personal-agent/product-runtime.ts`。在 #16 交付 PR 不再改动该文件并同步到最新集成基线前，本任务只处理上述第 1–3 项和文档；不得在共享文件上并行编辑。若集成需要触及其他共享路径、数据库迁移、MCP 授权或依赖，先停止并提交最小方案审查。
+
+## 验收命令及运行范围
+
+包级定向阶段：
+- `npm --prefix apps/retailops run build`
+- `npm --prefix apps/retailops run typecheck`
+- `npm --prefix apps/retailops test`
+
+Runtime 集成完成后：
+- `npm run typecheck`
+- `npm test -- --run`
+- `npm run docs:check`
+- `git diff --check`
+
+真实调用仅在专属 loopback 实例、独立 SQLite/Session/fixture 和有界预算中进行；不挂载或读取原 Home，不访问真实商店，不执行写操作。真实模型证据与合成 Provider、单元测试分别记录。若没有可验证的独立调用额度，则先完成合成端到端和全部安全负向测试，并把真实模型节点标记 BLOCKED，不能宣称完整通过。
+
+## 禁止的扩展
+
+不提供任意 SQL、Bash、MCP 通配符授权、采购/调价执行工具；不关闭通用 MCP 审批；不新增业务表、依赖或第二套 Runtime；不提前实现 #27。下游 #27 继续等待原 DAG。
