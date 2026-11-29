@@ -10,6 +10,10 @@ import {
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  persistReadonlyValidationAudit,
+  readReadonlyValidationAudit,
+} from '../src/readonly-validation-audit.js';
 
 const tmpDir = fs.mkdtempSync(
   path.join(os.tmpdir(), 'task-scheduler-contract-'),
@@ -2697,6 +2701,96 @@ describe('scheduled task workspace/session contract', () => {
     expect(getRunningTaskIds()).not.toContain(taskId);
   });
 
+  test('synthetic readonly Relay audit survives product task cleanup', async () => {
+    const taskId = createTask({
+      id: 'readonly-relay-audit-cleanup-task',
+      next_run: new Date(Date.now() - 60_000).toISOString(),
+    });
+    const groups = {
+      [GROUP_JID]: db.getRegisteredGroup(GROUP_JID)!,
+    };
+    const { deps, waitForRun } = makeDeps(groups);
+    const priorMode = process.env.MINICLAW_HOST_PERMISSION_MODE;
+    process.env.MINICLAW_HOST_PERMISSION_MODE = 'readonly_validation';
+    runContainerAgentMock.mockImplementationOnce(
+      async (_group: any, input: any, onProcess: any) => {
+        const validationRoot = path.join(tmpDir, 'retailops', '00f-validation');
+        const instanceLogs = path.join(
+          validationRoot,
+          'instances',
+          input.taskRunId,
+          'logs',
+        );
+        fs.mkdirSync(instanceLogs, { recursive: true, mode: 0o700 });
+        fs.writeFileSync(
+          path.join(instanceLogs, 'readonly-model-relay.jsonl'),
+          '{"event":"ready"}\n',
+        );
+        persistReadonlyValidationAudit({
+          dataDir: tmpDir,
+          taskRunId: input.taskRunId,
+          events: [
+            { event: 'ready' },
+            {
+              event: 'usage',
+              request: 1,
+              model: 'deepseek-flash',
+              inputTokens: 90,
+              uncachedInputTokens: 90,
+              cacheReadInputTokens: 0,
+              cacheCreationInputTokens: 0,
+              outputTokens: 12,
+              cumulativeInputTokens: 90,
+              cumulativeUncachedInputTokens: 90,
+              cumulativeCacheReadInputTokens: 0,
+              cumulativeCacheCreationInputTokens: 0,
+              cumulativeOutputTokens: 12,
+              estimatedCostUsdAtPeak: '0.000041400',
+              budgetEnforcement: 'relay_local_guard',
+            },
+          ],
+          terminalState: 'completed',
+        });
+        onProcess?.({} as never, 'synthetic-readonly-runner', null);
+        return {
+          status: 'success',
+          result: 'synthetic provider response',
+          newSessionId: 'synthetic-session',
+          inputTurnCompleted: true,
+        };
+      },
+    );
+    try {
+      const queued = triggerTaskNow(taskId, deps);
+      expect(queued.success).toBe(true);
+      await waitForRun();
+
+      const input = runContainerAgentMock.mock.calls[0]![1];
+      const instanceDir = path.join(
+        tmpDir,
+        'retailops',
+        '00f-validation',
+        'instances',
+        input.taskRunId,
+      );
+      expect(fs.existsSync(instanceDir)).toBe(false);
+      const records = readReadonlyValidationAudit(tmpDir, input.taskRunId);
+      expect(records.at(-1)).toMatchObject({
+        event: 'terminal',
+        terminalState: 'completed',
+        requests: 1,
+        actualModels: ['deepseek-flash'],
+        cumulativeInputTokens: 90,
+        cumulativeOutputTokens: 12,
+      });
+    } finally {
+      if (priorMode === undefined) {
+        delete process.env.MINICLAW_HOST_PERMISSION_MODE;
+      } else {
+        process.env.MINICLAW_HOST_PERMISSION_MODE = priorMode;
+      }
+    }
+  });
   test('scheduled reservation releases on enqueue rejection, throw, and claim loss', async () => {
     const taskId = createTask({
       id: 'task-scheduled-release-paths',

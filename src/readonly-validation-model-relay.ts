@@ -26,8 +26,11 @@ const DOCKER_TIMEOUT_MS = 15_000;
 export type DockerCommand = (args: string[], timeoutMs?: number) => string;
 
 export type RelayAuditRecord = {
-  event: 'usage' | 'blocked' | 'ready';
+  event: 'usage' | 'blocked' | 'ready' | 'terminal';
   reason?: string;
+  terminalState?: 'completed' | 'failed' | 'cancelled' | 'uncertain';
+  blockedReason?: string;
+  actualModels?: string[];
   request?: number;
   requests?: number;
   model?: string;
@@ -191,6 +194,37 @@ export function buildReadonlyRelayRunnerProvider(
   };
 }
 
+const RELAY_BLOCK_REASONS = new Set([
+  'token_expired',
+  'request_limit',
+  'input_budget',
+  'output_budget',
+  'cost_budget',
+  'duplicate_request',
+  'concurrent_request',
+  'model_denied',
+  'unauthorized_tool',
+  'provider_tool_denied',
+  'upstream_redirect',
+  'upstream_status',
+  'upstream_network_uncertain',
+  'usage_missing',
+  'usage_invalid',
+  'usage_budget_exceeded',
+  'stream_incomplete',
+  'client_cancelled',
+  'connect_denied',
+  'upgrade_denied',
+  'unsafe_runtime_network',
+  'audit_failure',
+  'internal_error',
+]);
+const RELAY_ACTUAL_MODELS = new Set([
+  RETAILOPS_DEEPSEEK_MODEL,
+  'deepseek-v4.1-flash',
+  'deepseek-v4.1-flash-1017',
+]);
+
 function readRelayAudit(
   docker: DockerCommand,
   containerName: string,
@@ -224,7 +258,9 @@ function readRelayAudit(
       if (
         typeof value.event !== 'string' ||
         !allowed.has(value.event) ||
-        (value.reason !== undefined && typeof value.reason !== 'string') ||
+        (value.reason !== undefined &&
+          (typeof value.reason !== 'string' ||
+            !RELAY_BLOCK_REASONS.has(value.reason))) ||
         integerFields.some(
           (field) =>
             value[field] !== undefined &&
@@ -240,7 +276,10 @@ function readRelayAudit(
       }
       records.push({
         event: value.event as RelayAuditRecord['event'],
-        ...(typeof value.reason === 'string' ? { reason: value.reason } : {}),
+        ...(typeof value.reason === 'string' &&
+        RELAY_BLOCK_REASONS.has(value.reason)
+          ? { reason: value.reason }
+          : {}),
         ...(typeof value.request === 'number'
           ? { request: value.request }
           : {}),

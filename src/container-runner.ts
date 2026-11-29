@@ -28,6 +28,7 @@ import {
   startReadonlyValidationModelRelay,
   type ReadonlyValidationRelayLease,
 } from './readonly-validation-model-relay.js';
+import { persistReadonlyValidationAudit } from './readonly-validation-audit.js';
 import {
   checkContainerImage,
   containerStartupError,
@@ -1866,7 +1867,7 @@ export async function runContainerAgent(
   const selectedProfileId = poolResult?.profileId ?? null;
   const resolvedProvider = poolResult?.resolved;
   let readonlyRelay: ReadonlyValidationRelayLease | undefined;
-  let readonlyRelayLogsDir: string | undefined;
+  let readonlyRelayTerminalResult: ContainerOutput | undefined;
   const modelSelectionPinned = !!(
     input.agentProfile?.modelConfigId ?? getDefaultProviderId()
   );
@@ -2015,8 +2016,6 @@ export async function runContainerAgent(
           )
         : path.join(GROUPS_DIR, group.folder, 'logs');
     fs.mkdirSync(logsDir, { recursive: true });
-    if (readonlyRelay) readonlyRelayLogsDir = logsDir;
-
     const result = await new Promise<ContainerOutput>((resolve) => {
       const container = spawn('docker', containerArgs, {
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -2390,6 +2389,7 @@ export async function runContainerAgent(
         });
       });
     });
+    readonlyRelayTerminalResult = result;
 
     // ─── Provider Pool health reporting ───
     if (selectedProfileId) {
@@ -2436,30 +2436,27 @@ export async function runContainerAgent(
     if (readonlyRelay) {
       try {
         const { audit, cleanupErrors } = await readonlyRelay.dispose();
-        if (readonlyRelayLogsDir) {
-          const logDirStat = fs.lstatSync(readonlyRelayLogsDir);
-          if (
-            !logDirStat.isDirectory() ||
-            logDirStat.isSymbolicLink() ||
-            fs.realpathSync(readonlyRelayLogsDir) !== readonlyRelayLogsDir
-          ) {
-            throw new Error('Relay audit directory boundary rejected');
-          }
-          const auditPath = path.join(
-            readonlyRelayLogsDir,
-            'readonly-model-relay.jsonl',
-          );
-          const lines = audit.map((record) => JSON.stringify(record));
-          if (lines.length === 0) {
-            throw new Error('Relay usage audit unavailable');
-          }
-          fs.writeFileSync(auditPath, lines.join('\n') + '\n', {
-            encoding: 'utf8',
-            flag: 'wx',
-            mode: 0o600,
-          });
-          fs.chmodSync(auditPath, 0o600);
-        }
+        const terminalState = audit.some(
+          (record) =>
+            record.event === 'blocked' && record.reason === 'client_cancelled',
+        )
+          ? 'cancelled'
+          : readonlyRelayTerminalResult?.providerFailure ||
+              readonlyRelayTerminalResult?.status === 'error'
+            ? 'failed'
+            : readonlyRelayTerminalResult?.status === 'success'
+              ? 'completed'
+              : 'uncertain';
+        const auditPath = persistReadonlyValidationAudit({
+          dataDir: DATA_DIR,
+          taskRunId: input.taskRunId!,
+          events: audit,
+          terminalState,
+        });
+        logger.info(
+          { taskRunId: input.taskRunId, auditPath, relayEvents: audit.length },
+          'Persisted readonly_validation Relay audit',
+        );
         if (cleanupErrors.length > 0) {
           logger.error(
             { taskRunId: input.taskRunId, cleanupErrors },

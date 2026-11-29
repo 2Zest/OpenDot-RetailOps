@@ -251,3 +251,15 @@ Relay 边界已经批准，但缺少确切非敏感 Provider 主机和官方模�
 ### 当前结论
 
 本轮已取得真实产品入口、真实模型、工具执行层及只读拒绝的成功证据；但 usage/audit 持久记录缺失，且取消、重复请求和 Pi Session 身份/恢复未验证。因此 #8 仍为 **PARTIAL**，Issue 保持 OPEN，不解锁 #25。需要先解决单次运行审计证据落盘问题并确认总预算账本，再完成剩余真实模型验收；当前没有扩大网络权限、默认 Agent 工具权限或 Runtime 范围。
+
+## 2026-11-29 R3：审计落盘与生命周期修订
+
+- **原因已核实（代码路径）**：runContainerAgent 原先把 Relay 审计写入 data/retailops/00f-validation/instances/<taskRunId>/logs/readonly-model-relay.jsonl；调度器 runTask 的 finally 调用 cleanupIsolatedTaskRun，继而由 cleanupContainerTaskRuntimeEnvDirs 调用 cleanupReadonlyValidationInstance，对整个 instances/<taskRunId> 执行递归删除。该删除会一并移除审计文件，能解释首次真实运行后找不到 JSONL 的现象。首次运行没有保留清理前日志副本，因此无法反向恢复缺失的请求/Token/费用记录。
+- 审计现改写到实例目录之外的 data/retailops/00f-validation/audits/<taskRunId>.jsonl。每条记录绑定 taskRunId；宿主仅允许写入 Relay 输出的字段白名单，不保留请求正文、API Key、Relay Token 或未知字段。目录拒绝符号链接，审计文件使用 0600、新建且不覆盖语义；包含终态摘要和可查询接口。终态写入发生在 Runner 返回给调度器之前；持久化失败时任务以失败收口，不报告验收成功。
+- 终态摘要记录实际出现的模型 ID、请求数、输入/未命中缓存/缓存读取/缓存创建/输出 Token、Relay 峰值费用估算、预算口径、阻断原因及 completed|failed|cancelled|uncertain。只有 usage 事件能提供相应统计时才填写；不会用上限、回答内容或预估输入反推真实用量。
+- **usage_records / usage_events 未新增的原因**：本次走 task-scheduler.ts 直接调用 runContainerAgent 的计划任务入口，其 onOutput 负责任务结果及流事件广播；通用 writeUsageRecords 位于 index.ts 的交互式消息流/持久化处理路径，没有由此计划任务调用。R3 不把 Relay 峰值估算伪装成通用账单事件，也不重复写第二套计量行；本任务独立审计是受限验证 Relay 的来源证据。若以后要把该类计划任务纳入统一 usage ledger，应单独设计与现有 usage_events 幂等关联的计量接入，避免双计。
+- 合成 Provider 回归覆盖审计字段脱敏、Token/缓存分项及终态摘要、权限模式下调度器清理 instance 后仍可通过 taskRunId 查询、目标文件 0600、拒绝覆盖及符号链接目录拒绝。合成记录不代表真实 Provider 使用量或费用。
+- 首次真实模型运行的成功事实、四次工具调用（两份 fixture、缺失文件 READ_NOT_FOUND、越权路径 READ_DENIED）、真实工具结果及两个 fixture 前后 SHA-256 均保留于上节。**首次真实运行的请求数、实际模型回报、Token 明细和费用无法从当时缺失的日志与 SQLite ledger 恢复，费用标记为未知；不将 Relay 上限 $0.0108 记成实际消费。**
+- 本轮未重发真实模型请求，因此没有增加真实费用。旧额度是否仍可用无法从现有证据确认；后续真实重复请求、取消及 Session 身份验证需先冻结并取得新的单独调用预算授权。普通 Pi Session 与 #16 的 Durable checkpoint / Harness.resume 恢复仍分开验收。
+- 验证回执：npm run typecheck 退出码 0；npm test -- --run tests/readonly-validation-audit.test.ts tests/readonly-validation-model-relay.test.ts tests/retailops-readonly-model-relay.test.ts tests/retail-00f-readonly-policy.test.ts tests/task-scheduler-contract.test.ts 退出码 0（5 个文件、78/78）；npm run docs:check 退出码 0（293 份 Markdown）；本次修改文件 Prettier 检查与 git diff --check 均退出码 0。
+- 结果：R3 审计生命周期回归通过；#8 仍 **PARTIAL / OPEN**。还需在新授权预算内完成真实重复、取消及 Session 验证。#16 Durable 验收不由普通 Session 结果替代。
