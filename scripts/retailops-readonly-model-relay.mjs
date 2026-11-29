@@ -802,6 +802,10 @@ export function createReadonlyModelRelay(options) {
       rawBody = await readRequestBody(request);
       payload = validateIncomingPayload(rawBody);
     } catch (error) {
+      if (request.aborted || response.destroyed) {
+        markBlocked('client_cancelled');
+        return;
+      }
       const code =
         error instanceof RelayFailure ? error.code : 'invalid_request';
       const status = error instanceof RelayFailure ? error.status : 400;
@@ -817,8 +821,21 @@ export function createReadonlyModelRelay(options) {
       return;
     }
 
-    // The body read above is asynchronous. Recheck and claim the single-flight
-    // slot in the same synchronous section as budget and request reservations.
+    // Body collection yields to the event loop. Recheck all one-shot gates
+    // before any budget reservation or upstream request.
+    if (request.aborted || response.destroyed) {
+      markBlocked('client_cancelled');
+      return;
+    }
+    if (now() >= tokenExpiresAt) {
+      markBlocked('token_expired');
+      jsonResponse(response, 401, 'token_expired');
+      return;
+    }
+    if (state.blockedReason) {
+      jsonResponse(response, 503, state.blockedReason);
+      return;
+    }
     if (state.active) {
       markBlocked('concurrent_request');
       jsonResponse(response, 429, 'concurrent_request');

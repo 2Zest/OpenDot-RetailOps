@@ -124,7 +124,7 @@ function streamEvent(name, value) {
   return 'event: ' + name + '\ndata: ' + JSON.stringify(value) + '\n\n';
 }
 
-function delayedRequestRelay(port, body) {
+function delayedRequestRelay(port, body, { allowDisconnect = false } = {}) {
   const rawBody = JSON.stringify(body);
   const splitAt = Math.max(1, Math.floor(rawBody.length / 2));
   const request = httpRequest({
@@ -149,7 +149,13 @@ function delayedRequestRelay(port, body) {
         }),
       );
     });
-    request.once('error', reject);
+    request.once('error', (error) => {
+      if (allowDisconnect) {
+        resolve({ status: 0, text: '', error });
+      } else {
+        reject(error);
+      }
+    });
   });
   request.flushHeaders();
   request.write(rawBody.slice(0, splitAt));
@@ -157,6 +163,9 @@ function delayedRequestRelay(port, body) {
     result,
     complete() {
       request.end(rawBody.slice(splitAt));
+    },
+    cancel() {
+      request.destroy();
     },
   };
 }
@@ -729,6 +738,132 @@ describe('只读模型 Relay', () => {
       requests: 0,
       blockedReason: 'token_expired',
     });
+  });
+
+  it('请求体读取期间令牌过期后不预留预算或调用上游', async () => {
+    let currentTime = 10_000;
+    let calls = 0;
+    const { relay, port } = await startRelay(
+      async () => {
+        calls += 1;
+        return jsonUpstream(messageResponse());
+      },
+      {
+        now: () => currentTime,
+        tokenExpiresAt: currentTime + 1_000,
+      },
+    );
+    let receivedRequests = 0;
+    const onRequest = () => {
+      receivedRequests += 1;
+    };
+    relay.server.on('request', onRequest);
+    const delayed = delayedRequestRelay(port, validRequest());
+
+    try {
+      await waitFor(() => receivedRequests === 1);
+      currentTime += 1_000;
+      delayed.complete();
+      const result = await delayed.result;
+
+      expect(result.status).toBe(401);
+      expect(JSON.parse(result.text).code).toBe('token_expired');
+      expect(calls).toBe(0);
+      expect(relay.snapshot()).toMatchObject({
+        requests: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        blockedReason: 'token_expired',
+        active: false,
+      });
+    } finally {
+      relay.server.off('request', onRequest);
+    }
+  });
+
+  it('延迟请求体完成前 Relay 被阻断时不再发起上游请求', async () => {
+    let calls = 0;
+    const { relay, port } = await startRelay(async () => {
+      calls += 1;
+      return jsonUpstream(messageResponse());
+    });
+    let receivedRequests = 0;
+    const onRequest = () => {
+      receivedRequests += 1;
+    };
+    relay.server.on('request', onRequest);
+    const denied = delayedRequestRelay(
+      port,
+      validRequest({
+        tools: [
+          { name: 'unauthorized_tool', input_schema: { type: 'object' } },
+        ],
+      }),
+    );
+    const allowed = delayedRequestRelay(port, validRequest());
+
+    try {
+      await waitFor(() => receivedRequests === 2);
+      denied.complete();
+      await waitFor(
+        () => relay.snapshot().blockedReason === 'unauthorized_tool',
+      );
+      allowed.complete();
+      const [deniedResult, allowedResult] = await Promise.all([
+        denied.result,
+        allowed.result,
+      ]);
+
+      expect(deniedResult.status).toBe(403);
+      expect(allowedResult.status).toBe(503);
+      expect(JSON.parse(allowedResult.text).code).toBe('unauthorized_tool');
+      expect(calls).toBe(0);
+      expect(relay.snapshot()).toMatchObject({
+        requests: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        blockedReason: 'unauthorized_tool',
+        active: false,
+      });
+    } finally {
+      relay.server.off('request', onRequest);
+    }
+  });
+
+  it('请求体尚未完成时客户端取消会锁定 Relay 且不预留预算', async () => {
+    let calls = 0;
+    const { relay, port } = await startRelay(async () => {
+      calls += 1;
+      return jsonUpstream(messageResponse());
+    });
+    let receivedRequests = 0;
+    const onRequest = () => {
+      receivedRequests += 1;
+    };
+    relay.server.on('request', onRequest);
+    const delayed = delayedRequestRelay(port, validRequest(), {
+      allowDisconnect: true,
+    });
+
+    try {
+      await waitFor(() => receivedRequests === 1);
+      delayed.cancel();
+      await delayed.result;
+      await waitFor(
+        () => relay.snapshot().blockedReason === 'client_cancelled',
+      );
+
+      expect(calls).toBe(0);
+      expect(relay.snapshot()).toMatchObject({
+        requests: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        blockedReason: 'client_cancelled',
+        active: false,
+      });
+    } finally {
+      relay.server.off('request', onRequest);
+    }
   });
 
   it('客户端取消会中止上游并锁定本次 Relay', async () => {

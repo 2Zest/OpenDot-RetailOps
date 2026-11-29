@@ -203,3 +203,17 @@ Relay 边界已经批准，但缺少确切非敏感 Provider 主机和官方模�
 当前实例环境固定为 `MINICLAW_HOST_PERMISSION_MODE=readonly_validation`、`MINICLAW_READONLY_VALIDATION_MODEL_RELAY=true`、`MINICLAW_CONTAINER_LIVE_SOURCE=true`、N1 镜像 `retailops/miniclaw-agent:00f`、端口 `39476` 且仅 loopback 监听。专用 Docker 网络 `retail00b01r2-20261129` 经 inspect 核实 `Internal=true`、当前容器数 0。首页 HTTP 200；`/api/health` 返回 healthy。两个只读 fixture SHA-256 分别为 `48fe0d820087ee0747cc8795f0d36355790b1f77224802e80319186172b97e6f`、`39e5809bb7f079327dde42c0df4fad5c4269eeaa44afef8450bbfd4b63cde900`。
 
 **产品入口现已待用户初始化/配置：** [http://localhost:39476/](http://localhost:39476/)。当前没有 Provider 配置、真实凭据或模型请求；尚未登录、创建 Dot、运行工具或测试会话持久化。请先在 Provider 侧撤销/轮换此前曾发在聊天中的凭据，然后只在此隔离实例的 Provider 设置界面输入新凭据。不要将密钥发送到聊天、命令行或 GitHub。用户输入后我将不读取其数据库或输出日志中的配置内容，只通过正式产品入口完成受限验收并记录脱敏运行证据。
+
+## 2026-11-29 主控 R2 增量
+
+核验基线 HEAD：`1c206234a69a23759d230fbd887abdfff196cd55`。本节只追加本轮增量，保留历史失败和 PARTIAL 结论。
+
+- 受限实例 `127.0.0.1:39476` 的 `/api/health` 返回 healthy，监听地址为 loopback。专用 Docker 网络 `retail00b01r2-20261129` 仍为 `Internal=true`；本次只读核验时网络中没有 Agent 容器。未访问或读取 provider 密钥配置。
+- 实际出口是固定 DeepSeek 目标的应用层 Relay 加专用 egress bridge。此 bridge 未提供独立 default-deny 网络层 FQDN 白名单；因此不能声称网络层 allowlist 已实现。用户/主控需先明确批准该隔离验收环境的范围差异，才会发出真实模型请求。
+- DeepSeek 官方资料确认 Anthropic Base URL 为 `https://api.deepseek.com/anthropic`，模型 ID 为 `deepseek-flash`，Messages API 支持 client-defined tool calls；本 Relay 固定请求路径与模型匹配。官方文档：[Anthropic API](https://api-docs.deepseek.com/guides/anthropic_api/)、[Models & Pricing](https://api-docs.deepseek.com/quick_start/pricing/)。
+- 2026-11-29 查得 DeepSeek Flash 峰值 cache-miss 输入单价为 $0.30/百万 token、输出为 $1.20/百万 token。20,000 输入 + 4,000 输出按峰值估算仍为 $0.0108。Relay 预算是本地估算保护，不是 Provider 强制额度或账单保证。
+- Relay 实例/预算按 taskRun 创建。本次真实验收如获批准，将严格限制为一个 taskRun：最多 12 个上游请求、20,000 输入 token 估算、4,000 输出 token、$0.0108 本地费用估算上限、零自动重试；取消用例最后执行。该约束是本轮人工运行范围，不代表跨未来 taskRun 的全局累计限额。
+- 修复请求体异步读取后的状态竞态：读取完成后在预算预约前依次重检客户端取消、TTL 和已锁定阻断状态，再检查并发槽位；读取期间客户端断开会锁定本 Relay 并且不预约请求预算。无 await 的预约区间保持不变。
+- 定向回归：`npm test -- --run tests/retailops-readonly-model-relay.test.ts tests/readonly-validation-model-relay.test.ts`：退出码 0；2 个测试文件共 27/27 通过（Relay 22 项 + 只读 Runner 5 项）。新增用例覆盖请求体读取期间 TTL 到期、另一请求先触发阻断，以及请求体未完成时客户端取消；均断言上游调用数和预算预约为零。
+
+真实 Provider/产品模型请求、实际模型自主工具事件、Session 与文件哈希、真实 Token/费用、Runtime 取消及 Relay 清理仍未验证。此前聊天中出现过凭据；本轮未复用，真实调用前需确认已轮换并仅通过隔离实例安全 UI 配置。
