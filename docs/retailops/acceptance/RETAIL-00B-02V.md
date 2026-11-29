@@ -245,3 +245,24 @@ npm fixture suite 退出码 0 只证明锁定 SDK adapter 的模拟路径正常�
 - 原生 checkpoint 已落盘：PASS；安全无请求在途的中断：FAIL（watcher 竞态）；同一 Run 原生恢复到成功终态：BLOCKED/FAIL；未重复执行已完成只读工具：PASS。
 - 重复请求幂等、真实取消、独立模型失败终态及可判定的 provider usage 不确定场景：NOT RUN 或因本次中断出现的 uncertain 不能替代它们。预算不确定状态阻止后续真实请求；要继续需另行创建新隔离实例及新预算，并先修复/演练中断协调方式，不得重用或清除此账本。
 - 真实 Durable 必需节点未全部通过，Issue #16、PR #98 保持 OPEN/BLOCKED，不标 DONE、不解锁 #18。R5 未修改业务源码、测试断言、依赖、锁文件、数据库结构或 Runtime。
+
+## 2026-11-29 R6：确定性合成 Durable 中断与原生恢复
+
+### 故障注入与中断点
+
+- 为专属 readonly_fixture 产品运行增加仅测试环境可用的预约前屏障。必须同时满足 NODE_ENV=test、Durable Runtime、只读验证模式、专用 IPC 子进程和实例 STORE_DIR 内由当前用户拥有且权限为 0600 的配置文件；屏障不会更改预算、checkpoint 或产品结果。
+- 新增 tests/durable-validation-process-recovery.test.ts，通过正式产品消息入口创建同一 Durable Session 与产品 request。Provider 是 loopback 的合成 SSE 服务，不是 DeepSeek。模型先自主读取 fixture A，产品 Entry 中已经持久化 SAFE_FIXTURE_A，Native SQLite 中已有同一 Submission、Task 和 running generation Task/checkpoint。
+- 测试在下一次模型请求预算预约之前收到 IPC 屏障。此时实例预算账本仅有一笔 confirmed，无 reserved / dispatched / uncertain 项；合成上游活动请求数为 0。父测试进程只终止该专属产品子进程，不读取、修改或清除历史真实运行账本。
+- 重启同一隔离产品实例，沿用同一个 SQLite、Conversation、Submission、产品 request ID 和 Task；由原产品恢复流程调用原生 Harness.resume。原生 Run 最终状态为 completed，模型收到此前工具结果并完成响应。工具结果只出现一次，Session/Submission/Task ID 均保持一致。
+
+### 预算与运行证据
+
+- 故障前实例账本为一笔 confirmed；恢复后原记录 ID 与状态未变，新增的合成模型请求经账本确认，最终为两笔 confirmed。请求预算未重置，未产生在途请求，不重复执行已提交的只读工具。
+- 命令：npm test -- --run tests/durable-validation-process-recovery.test.ts tests/durable-validation-runtime.test.ts tests/durable-validation-budget.test.ts tests/pi-durable-process-recovery.test.ts；4 个文件、13/13 通过，退出码 0。
+- npm run typecheck 退出码 0；npm run build 退出码 0；npm run docs:check 退出码 0（294 篇 Markdown）；git diff --check 退出码 0。此前 R6 首轮单测为 1/1 通过，当前组合回归包含该测试。
+- 本轮没有使用真实 Provider、没有消耗新的真实调用预算，也没有改写或删除 R5 的 uncertain 记录。合成成功只证明故障注入点和原生恢复路径可重复，不证明真实 DeepSeek Run 恢复。
+
+### R6 判定
+
+- 确定性中断点、无在途预算调用、同一 Durable Run 原生恢复、已完成只读工具不重放、预算不重置：**合成验收 PASS**。
+- 真实模型同一 Run 恢复、真实 usage/费用及取消/失败运行状态：仍 **NOT RUN / BLOCKED**。Issue #16、PR #98 保持 OPEN；历史 uncertain 账本保留，不据此关闭 Issue 或解锁 #18。

@@ -90,6 +90,7 @@ import {
   readDurableValidationFixture,
 } from './durable-validation-policy.js';
 import { reserveDurableValidationModelRequest } from './durable-validation-budget.js';
+import { waitAtDurableValidationTestBarrier } from './durable-validation-test-barrier.js';
 import { logger } from '../logger.js';
 import { mcpDigest } from '../mcp-contract.js';
 import { codingMcp } from './coding-mcp-service.js';
@@ -1017,8 +1018,13 @@ export class ProductRuntimeService {
     const { models, model, instructions, visionInput } = createProductModels(
       runtime,
       authorize,
-      (context, request) => {
-        if (validationConfig)
+      async (context, request) => {
+        if (validationConfig) {
+          await waitAtDurableValidationTestBarrier({
+            storeDir: STORE_DIR,
+            sessionId,
+            configFingerprint: runtime.config_fingerprint,
+          });
           return reserveDurableValidationModelRequest({
             storeDir: STORE_DIR,
             sessionId,
@@ -1026,6 +1032,7 @@ export class ProductRuntimeService {
             modelId: model.modelId,
             request,
           });
+        }
         if (memberSessionLease(sessionId)) {
           const key = messagesDigest(context.messages),
             frame = memberFrames.get(key);
