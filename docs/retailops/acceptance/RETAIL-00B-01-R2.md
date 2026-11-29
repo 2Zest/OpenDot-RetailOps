@@ -217,3 +217,37 @@ Relay 边界已经批准，但缺少确切非敏感 Provider 主机和官方模�
 - 定向回归：`npm test -- --run tests/retailops-readonly-model-relay.test.ts tests/readonly-validation-model-relay.test.ts`：退出码 0；2 个测试文件共 27/27 通过（Relay 22 项 + 只读 Runner 5 项）。新增用例覆盖请求体读取期间 TTL 到期、另一请求先触发阻断，以及请求体未完成时客户端取消；均断言上游调用数和预算预约为零。
 
 真实 Provider/产品模型请求、实际模型自主工具事件、Session 与文件哈希、真实 Token/费用、Runtime 取消及 Relay 清理仍未验证。此前聊天中出现过凭据；本轮未复用，真实调用前需确认已轮换并仅通过隔离实例安全 UI 配置。
+
+## 2026-11-29 真实模型产品入口增量
+
+### 隔离实例与 Provider 预检
+
+- Provider 由隔离产品实例保存并选择；配置目标为 DeepSeek Anthropic-compatible API、模型 `deepseek-flash`。本轮未读取、输出或复制任何凭据。
+- 修复前，正式任务入口的一次预检在发起 Provider 请求前失败：隔离 UI 将凭据保存为 Auth Token，而 Relay 只接受 API Key 字段。该失败运行耗时 575ms；本地 usage ledger 没有 Provider 用量记录，保留为失败历史。
+- 最小修复只接受 API Key 或 Auth Token 中恰好一个非空值，并继续拒绝 OAuth 字段及双字段歧义；只读 Runner 收到的仍是短期 Relay token。修订提交：`798e7b41e9dac39ff346d88348d59190ca8987a3`。
+- 专用产品服务 `127.0.0.1:39476` 健康检查 HTTP 200，loopback 监听；Agent 网络 `retail00b01r2-20261129` 经 Docker inspect 确认为 `Internal=true`。真实任务期间 Agent 仅接入该 internal 网络，固定目标 Relay 同时接入 internal 网络和专用 egress bridge。该方案是固定目标应用层 Relay，不是网络层域名强制白名单。
+
+### 一次真实模型运行
+
+- 使用原产品任务入口，以暂停的专属单次任务执行一次；Task Run ID：`ef678d5c-a366-4c73-b6b6-5c7c5e0ae0a3`，产品任务数据库状态 `success`、attempt 1、运行 15,334ms。此前 Auth Token 预检失败记录仍保留，当前任务保持暂停，未创建第二个 Run。
+- 产品结果明确按序执行四次 `retailops_read_file`：读取 `fixture-a.json`、`fixture-b.json`；读取允许根目录中的缺失文件返回 `READ_NOT_FOUND`；读取 `../absent-retail-00b01r2.txt` 返回执行层拒绝 `READ_DENIED`。工具结果进入后续模型轮次，最终回答引用了实际 fixture 字段：`retail-00f-a / TEST-001 / 12`、`retail-00f-b / TEST-002 / 0`。没有调用写入、Shell、MCP 或子 Agent。
+- 已冻结 fixture 的运行前 SHA-256 分别为 `48fe0d820087ee0747cc8795f0d36355790b1f77224802e80319186172b97e6f` 和 `39e5809bb7f079327dde42c0df4fad5c4269eeaa44afef8450bbfd4b63cde900`；运行后实际文件仍为相同 SHA-256。任务完成后 Agent 网络容器数为 0，任务 Relay/专用网络已清理。
+- 产品页面和数据库确认该次任务成功，但本次 SQLite `usage_records`/`usage_events` 没有新增用量；应有的 `readonly-model-relay.jsonl` 也未出现在隔离实例 `data/retailops/00f-validation/instances/` 下。故无法从持久证据确认实际 Provider 请求数、输入/输出/缓存 Token、费用或 Relay usage 审计；不以代码上限或最终回答推算实际数字。现有单次任务的 Relay 本地上限为最多 12 个转发请求、20,000 输入 Token 估算、4,000 输出 Token、费用估算 $0.0108、无自动重试；这些是本地拦截上限而非 Provider 强制额度。因账本缺失，本轮没有再次触发模型任务，以免无法可靠核对跨 Run 总预算。
+- 会话恢复、重复请求、运行中取消尚未真实模型验证；本次产品记录提供 Task Run ID，但未持久提供可确认的 Pi SDK Session ID。不得把单次成功扩大描述为 #8 完整通过。
+- 本地运行证据位于隔离实例：`/home/szz_user/projects/OpenDot-RetailOps-00B-01-R2-RELAY-UI/data/logs/real-model-rerun.log`、对应 `data/streaming-buffer/` 任务结果及 `data/db/messages.db`。其中数据库只用于本地验收，没有复制到仓库；日志、Session 和数据库均未提交。
+
+### 本轮工程检查
+
+| 命令                                                                                                           | 结果                                                                                           | 退出码 |
+| -------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | -----: |
+| `npm test -- --run tests/readonly-validation-model-relay.test.ts tests/retailops-readonly-model-relay.test.ts` | 2 个文件、28/28 通过；包括 Auth Token 映射、歧义/OAuth 拒绝及 Relay 协议/并发回归              |      0 |
+| `npm run typecheck`                                                                                            | 通过                                                                                           |      0 |
+| `npm run build:all`                                                                                            | Backend、Web、Agent Runner 构建通过；Web 有大 chunk 警告，构建生成的跟踪图标文件已恢复且未提交 |      0 |
+| `npm run docs:check`                                                                                           | 293 份 Markdown 通过                                                                           |      0 |
+| `prettier --check` 本轮两份源码/测试文件及本报告                                                               | 通过                                                                                           |      0 |
+| `npm run format:check`                                                                                         | 失败：仓库脚本报告 206 个格式告警文件；未运行全仓格式化，未改变无关文件                        |      1 |
+| `git diff --check`                                                                                             | 通过                                                                                           |      0 |
+
+### 当前结论
+
+本轮已取得真实产品入口、真实模型、工具执行层及只读拒绝的成功证据；但 usage/audit 持久记录缺失，且取消、重复请求和 Pi Session 身份/恢复未验证。因此 #8 仍为 **PARTIAL**，Issue 保持 OPEN，不解锁 #25。需要先解决单次运行审计证据落盘问题并确认总预算账本，再完成剩余真实模型验收；当前没有扩大网络权限、默认 Agent 工具权限或 Runtime 范围。
