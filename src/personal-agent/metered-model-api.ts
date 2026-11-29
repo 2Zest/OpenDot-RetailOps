@@ -289,16 +289,33 @@ export function meteredModelApi(
       } catch (error) {
         accountingFailed = true;
         const code = (error as { code?: unknown })?.code;
+        const knownCodes: readonly ModelRequestDiagnosticCode[] = [
+          'provider_error',
+          'network_error',
+          'timeout',
+          'stream_interrupted',
+          'caller_cancelled',
+          'usage_missing',
+          'usage_invalid',
+          'budget_exceeded',
+          'ledger_lock_conflict',
+          'ledger_read_failure',
+          'ledger_write_failure',
+          'ledger_integrity_failure',
+          'reservation_failure',
+          'settlement_failure',
+        ];
+        const diagnosticCodes = new Set(result.diagnosticCodes ?? []);
+        if (
+          typeof code === 'string' &&
+          knownCodes.includes(code as ModelRequestDiagnosticCode)
+        )
+          diagnosticCodes.add(code as ModelRequestDiagnosticCode);
+        if (diagnosticCodes.size === 0)
+          diagnosticCodes.add('settlement_failure');
         finishObservation({
           kind: 'error',
-          diagnosticCodes: [
-            code === 'ledger_lock_conflict' ||
-            code === 'ledger_read_failure' ||
-            code === 'ledger_write_failure' ||
-            code === 'ledger_integrity_failure'
-              ? code
-              : 'settlement_failure',
-          ],
+          diagnosticCodes: [...diagnosticCodes],
         });
         throw error;
       }

@@ -367,7 +367,7 @@ test('pre-transport failure stays distinct from two real provider attempts for t
   }
 });
 
-test('capacity wait and provider attempt use their actual lifecycle timestamps', async () => {
+test('provider attempt preserves redacted diagnostics and actual lifecycle timestamps', async () => {
   const memory = new InMemorySpanExporter();
   const tracer = new HostObservability({
     publicKey: 'fixture',
@@ -383,7 +383,14 @@ test('capacity wait and provider attempt use their actual lifecycle timestamps',
     observed.admitted?.(at);
     observed.dispatched?.(at + 1_000);
     observed.providerRequestStarted?.(at + 1_000);
-    observed.finished?.({ kind: 'done', usage: done.usage }, at + 1_025, true);
+    observed.finished?.(
+      {
+        kind: 'error',
+        diagnosticCodes: ['ledger_write_failure'],
+      },
+      at + 1_025,
+      true,
+    );
     await tracer.flush();
     const wait = memory
       .getFinishedSpans()
@@ -398,6 +405,9 @@ test('capacity wait and provider attempt use their actual lifecycle timestamps',
     expect(millis(generation.startTime)).toBe(millis(wait.endTime));
     expect(generation.attributes).not.toHaveProperty('usage_details');
     expect(generation.attributes).not.toHaveProperty('cost_details');
+    const attributes = JSON.stringify(generation.attributes);
+    expect(attributes).toContain('ledger_write_failure');
+    expect(attributes).not.toContain('fixture provider request body');
   } finally {
     await tracer.close();
   }
@@ -418,14 +428,19 @@ test('qualified model identifiers remain distinguishable without exporting URLs'
       [1, 'opencode-go-3/beam-free'],
       [2, 'https://example.test/model?key=DO_NOT_EXPORT'],
     ] as const) {
-      const observation = tracer.model({ ...identity(randomUUID(), task), modelId })!;
+      const observation = tracer.model({
+        ...identity(randomUUID(), task),
+        modelId,
+      })!;
       observation.admitted?.(1000);
       observation.dispatched?.(1001);
       observation.providerRequestStarted?.(1002);
       observation.finished?.({ kind: 'done' }, 1003, true);
     }
     await tracer.flush();
-    const attributes = JSON.stringify(memory.getFinishedSpans().map((span) => span.attributes));
+    const attributes = JSON.stringify(
+      memory.getFinishedSpans().map((span) => span.attributes),
+    );
     expect(attributes).toContain('opencode-go-3/beam-free');
     expect(attributes).toContain('custom-model');
     expect(attributes).not.toContain('DO_NOT_EXPORT');

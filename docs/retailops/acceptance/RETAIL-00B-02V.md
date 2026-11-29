@@ -326,9 +326,9 @@ npm fixture suite 退出码 0 只证明锁定 SDK adapter 的模拟路径正常�
 ### 脱敏诊断与 fail-closed 验证
 
 - Pi 锁定 Anthropic Messages 解析器会在 SSE event:error 时抛出 Provider 事件数据，而不会把它交给常规 Provider 事件回调。计量层现在只旁路识别 event:error 行，继续原样传递响应流；不持久化事件正文、请求正文、API Key 或 Token。
-- 专属实例预算账本只保存请求状态、有限诊断码、时间、Session ID 和 Model ID。增加 Provider 错误、网络/超时、调用方取消、流中断、usage 缺失/非法、预算超限、账本锁/读取/写入/完整性失败等分类。无法完成持久化时仍 fail-closed。
+- 专属实例预算预算账本只保存请求状态、有限诊断码、时间、Session ID 和 Model ID；现有 Host Observability generation span 也接收经过格式白名单过滤的诊断码，以便账本写入失败时留存有限分类。增加 Provider 错误、网络/超时、调用方取消、流中断、usage 缺失/非法、预算超限、账本锁/读取/写入/完整性失败等分类。无法完成持久化时仍 fail-closed。
 - 合成 Anthropic SSE 使用锁定 SDK 的真实解析器和独立临时账本，覆盖 message_start 输入/缓存与 message_delta 输出计量、HTTP 503、HTTP 200 的 SSE event:error、截断流、缺失及非法 usage；不触达外部 Provider，不产生真实费用。
-- 定向测试命令：npm test -- --run tests/metered-model-api-anthropic-diagnostics.test.ts tests/durable-validation-budget.test.ts tests/product-model-metering.test.ts，3 个文件、24/24 通过，退出码 0。
+- 定向测试命令：npm test -- --run tests/metered-model-api-anthropic-diagnostics.test.ts tests/durable-validation-budget.test.ts tests/product-model-metering.test.ts tests/host-observability.test.ts，4 个文件、36/36 通过，退出码 0。
 - npm run typecheck、npm run docs:check（295 篇 Markdown）、git diff --check 均退出码 0。
 
 ### R9 判定与剩余阻塞
@@ -349,9 +349,9 @@ npm fixture suite 退出码 0 只证明锁定 SDK adapter 的模拟路径正常�
 ### 脱敏诊断与 fail-closed 验证
 
 - 锁定 Pi SDK 的 Anthropic Messages 解析器会在 SSE event:error 时抛出 Provider 事件数据，而不会把它交给常规 Provider 事件回调。计量层现在只旁路识别 event:error 行并继续原样传递响应流；不持久化事件正文、请求正文、API Key 或 Token。
-- 专属实例预算账本只保存请求状态、有限诊断码、时间、Session ID 和 Model ID。分类涵盖 Provider 错误、网络错误、超时、调用方取消、流中断、usage 缺失/非法、预算超限、账本锁/读取/写入/完整性失败；读写模拟故障确认诊断不泄露文件路径。异常仍保持 fail-closed。
+- 专属实例预算预算账本只保存请求状态、有限诊断码、时间、Session ID 和 Model ID；现有 Host Observability generation span 也接收经过格式白名单过滤的诊断码，以便账本写入失败时留存有限分类。分类涵盖 Provider 错误、网络错误、超时、调用方取消、流中断、usage 缺失/非法、预算超限、账本锁/读取/写入/完整性失败；读写模拟故障确认诊断不泄露文件路径。异常仍保持 fail-closed。
 - 合成 Anthropic SSE 使用锁定 SDK 的真实解析器和独立临时账本，覆盖 message_start 输入/缓存与 message_delta 输出计量、HTTP 503、HTTP 200 的 SSE event:error、截断流、缺失及非法 usage；不触达外部 Provider，不产生真实费用。预算测试覆盖输出预约超限、请求额度、锁冲突及账本完整性拒绝。
-- 定向测试命令：npm test -- --run tests/metered-model-api-anthropic-diagnostics.test.ts tests/durable-validation-budget.test.ts tests/product-model-metering.test.ts，3 个文件、24/24 通过，退出码 0。
+- 定向测试命令：npm test -- --run tests/metered-model-api-anthropic-diagnostics.test.ts tests/durable-validation-budget.test.ts tests/product-model-metering.test.ts tests/host-observability.test.ts，4 个文件、36/36 通过，退出码 0。
 - npm run typecheck、npm run docs:check（295 篇 Markdown）、git diff --check 均退出码 0。
 
 ### R9 判定与剩余阻塞

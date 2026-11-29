@@ -688,7 +688,17 @@ export class HostObservability {
           }
           return;
         }
-        generation?.update({ metadata: { state: result.kind } });
+        const diagnosticCodes = (result.diagnosticCodes ?? [])
+          .filter((code) => /^[a-z_]{1,40}$/u.test(code))
+          .slice(0, 16);
+        generation?.update({
+          metadata: {
+            state: result.kind,
+            ...(diagnosticCodes.length > 0
+              ? { diagnostic_codes: diagnosticCodes }
+              : {}),
+          },
+        });
         generation?.end(new Date(at));
       },
     };
