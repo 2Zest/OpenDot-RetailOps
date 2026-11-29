@@ -269,4 +269,4 @@ Relay 边界已经批准，但缺少确切非敏感 Provider 主机和官方模�
 - 实际命令：`npm test -- --run tests/readonly-validation-audit.test.ts tests/readonly-validation-model-relay.test.ts tests/retailops-readonly-model-relay.test.ts tests/retail-00f-readonly-policy.test.ts tests/retail-00f-readonly-runtime.test.ts tests/task-scheduler-contract.test.ts`；退出码 0，6 个测试文件、84/84 通过。
 - 新增调度器契约断言确认审计记录的 taskRunId 与实际任务一致，隔离容器运行输入携带 `sessionAgentId=task-<taskRunId>` 和原工作区标识；实例临时目录清理后审计仍可查询。该断言只证明身份键传递，未证明 Pi Session ID 持久化或跨进程恢复。
 - 定向 Relay 回归同时覆盖真实网络未参与的合成重复请求拒绝（`duplicate_request`）及客户端取消向上游传播。首次真实模型运行仍只保留历史 4 次实际工具调用及 fixture 哈希；usage/费用无法恢复，费用为 UNKNOWN。本轮没有发出新的真实请求。
-- 当前 #100 HEAD：`118515dca6cb94fd5c6302c3f831528d86e75b49`。R3 新回执仅补记上述 84 项回归；真实模型重复、取消和 Session 持久化仍未验收，Issue #8 保持 OPEN/BLOCKED。
+- 合成回归执行时 #100 HEAD：`118515dca6cb94fd5c6302c3f831528d86e75b49`。R3 新回执仅补记上述 84 项回归；真实模型重复、取消和 Session 持久化仍未验收，Issue #8 保持 OPEN/BLOCKED。
