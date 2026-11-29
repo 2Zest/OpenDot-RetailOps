@@ -285,3 +285,11 @@ npm fixture suite 退出码 0 只证明锁定 SDK adapter 的模拟路径正常�
 - 本轮没有发出新的 DeepSeek 请求。R6 同步屏障与原生恢复当前通过的均为合成证据；真实模型的同一 Task/Run checkpoint 中断恢复至 completed、已完成工具不重复，以及真实用量连续性仍 BLOCKED / NOT RUN。
 - 剩余真实验收需要独立空数据实例及独立授权预算账本；Provider 需由用户在该实例安全 UI 配置。真实调用仍限制为 DeepSeek https://api.deepseek.com/anthropic / deepseek-flash，最多 12 次上游请求、20,000 输入 Token 估算、4,000 输出 Token、零自动重试；该限额为本地保护而非供应商强制保证。旧 uncertain 记录不得计作未使用额度。
 - Issue #16 保持 OPEN / BLOCKED；PR #98 仅更新阶段证据，不标 DONE，不解锁 #18。真实同一任务恢复、真实重复/取消/失败及不确定用量状态尚未通过。
+
+
+### R7 独立真实恢复实例准备
+
+- 在独立 detached worktree /home/szz_user/projects/OpenDot-RetailOps-00B-02V-R7-REAL 以代码提交 5b69e262c42219ca81e595ad12b444d7a2945379 创建全新运行目录。与旧 39477 实例的 SQLite、Session、HOME、XDG、fixture、日志及预算账本分离；旧目录未复制。
+- 专用服务以 NODE_ENV=development、MINICLAW_DURABLE_RUNTIME=true、readonly_fixture、独立 IPC 子进程运行，只绑定 127.0.0.1:39479；/ 与 /api/health 均 HTTP 200。前端按 web lockfile 安装后 build 成功，所有自动生成的受跟踪图标文件已恢复为该提交版本；依赖及 lockfile 未修改。
+- 初始 fixture 仅为两个非敏感文本文件，SHA-256：A 256945cafc8220044a458ff163e3454d4e15a215bc29fc97c7dd8c62cf81374a，B 680cfa2217e39039fa146ef8cd759b2575369d1cee955774435e674d27fbf81c。
+- 新实例尚未创建管理员、配置 Provider 或 Session；没有真实模型请求。等待用户通过 http://127.0.0.1:39479/setup 初始化专属账号，并在该实例设置页配置轮换后的 DeepSeek key。不得将 Key 发到聊天或写入环境变量；设置完成前不会启动模型任务。
