@@ -266,3 +266,22 @@ npm fixture suite 退出码 0 只证明锁定 SDK adapter 的模拟路径正常�
 
 - 确定性中断点、无在途预算调用、同一 Durable Run 原生恢复、已完成只读工具不重放、预算不重置：**合成验收 PASS**。
 - 真实模型同一 Run 恢复、真实 usage/费用及取消/失败运行状态：仍 **NOT RUN / BLOCKED**。Issue #16、PR #98 保持 OPEN；历史 uncertain 账本保留，不据此关闭 Issue 或解锁 #18。
+
+
+## 2026-11-29 R7 最终收口进展
+
+### 已完成的确定性验收
+
+- 接受 R6 的合成 Durable 原生恢复证据：同一 SQLite、Conversation、Submission、Task 与 request ID；checkpoint 后于下一次预算预约前同步暂停；账本无 reserved/dispatched/uncertain 且无合成上游请求在途；专属进程中断后由原生 Harness.resume 完成；已完成读取未重复，预算连续。该结论限于合成 Provider。
+- 为真实专属验证进程增加开发模式同步屏障入口。启用仍要求可信环境变量 MINICLAW_DURABLE_RUNTIME=true、readonly_fixture、子进程 IPC，以及 storeDir 内当前用户拥有且权限不宽于 0600 的配置文件；生产 NODE_ENV 仍拒绝。没有使用 NODE_ENV=test 执行真实任务。
+- 新增正向/负向边界测试：开发模式能够进入屏障；生产模式明确拒绝。一次在 development 下使用 loopback 合成 Provider 的产品集成尝试被开发环境 Provider URL 安全检查以 HTTP 409 拒绝，发生于模型请求之前；不视作真实模型运行，也没有 Provider 调用。
+- Durable 专项命令 npm test -- --run tests/durable-validation-process-recovery.test.ts tests/durable-validation-runtime.test.ts tests/durable-validation-budget.test.ts tests/pi-durable-process-recovery.test.ts：4 个文件、14/14 通过，退出码 0。
+- 产品控制专项命令 npm test -- --run tests/product-runtime-http.test.ts：1 个文件、1/1 通过，退出码 0。它由实际产品服务进程、Product API 和原生 Durable Harness 执行，Provider 为可控合成 HTTP 服务；覆盖重复 admission、取消后的 failed 状态、旧取消命令幂等/防重放及服务中断后原 Submission 恢复。该用例不是 readonly_fixture 专用真实 DeepSeek 测试，Provider 及模型响应使用测试服务。
+- npm run typecheck、npm run build、npm run docs:check（294 篇）、npx prettier --check src/personal-agent/durable-validation-test-barrier.ts tests/durable-validation-process-recovery.test.ts、git diff --check 均退出码 0。
+
+### 真实恢复仍未通过
+
+- 原 R5 隔离实例账本完整保留：3 confirmed、1 uncertain；原 Task 28 终止失败、Submission 23 unanswered。未知用量与费用仍为 UNKNOWN。此账本 fail-closed，不能用于新的真实请求；没有删除、重置或绕过它。
+- 本轮没有发出新的 DeepSeek 请求。R6 同步屏障与原生恢复当前通过的均为合成证据；真实模型的同一 Task/Run checkpoint 中断恢复至 completed、已完成工具不重复，以及真实用量连续性仍 BLOCKED / NOT RUN。
+- 剩余真实验收需要独立空数据实例及独立授权预算账本；Provider 需由用户在该实例安全 UI 配置。真实调用仍限制为 DeepSeek https://api.deepseek.com/anthropic / deepseek-flash，最多 12 次上游请求、20,000 输入 Token 估算、4,000 输出 Token、零自动重试；该限额为本地保护而非供应商强制保证。旧 uncertain 记录不得计作未使用额度。
+- Issue #16 保持 OPEN / BLOCKED；PR #98 仅更新阶段证据，不标 DONE，不解锁 #18。真实同一任务恢复、真实重复/取消/失败及不确定用量状态尚未通过。

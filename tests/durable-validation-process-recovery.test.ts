@@ -5,9 +5,11 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
+import { waitAtDurableValidationTestBarrier } from '../src/personal-agent/durable-validation-test-barrier.js';
+import { reserveDurableValidationModelRequest } from '../src/personal-agent/durable-validation-budget.js';
 
 type BarrierMessage = {
   type?: string;
@@ -23,6 +25,76 @@ type NativeState = {
   entries: string[];
   taskRows: Array<{ id: number; status: string; record: string }>;
 };
+
+test('allows the synchronization barrier in development without test-mode safety bypass', async () => {
+  const storeDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'durable-validation-development-barrier-'),
+  );
+  fs.chmodSync(storeDir, 0o700);
+  const sessionId = randomUUID();
+  const configFingerprint = 'a'.repeat(64);
+  const reservation = reserveDurableValidationModelRequest({
+    storeDir,
+    sessionId,
+    configFingerprint,
+    modelId: 'fixture-model',
+    request: { contextBytes: 16, maxOutputTokens: 10 },
+  });
+  reservation.dispatch();
+  reservation.settle({
+    kind: 'done',
+    usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 },
+  });
+
+  const configPath = path.join(
+    storeDir,
+    'retailops/00b-02v/test-barriers/development.json',
+  );
+  fs.mkdirSync(path.dirname(configPath), { recursive: true, mode: 0o700 });
+  fs.chmodSync(path.dirname(configPath), 0o700);
+  fs.writeFileSync(
+    configPath,
+    JSON.stringify({ sessionId, afterConfirmedRequests: 1 }),
+    { mode: 0o600 },
+  );
+
+  const originalSend = Object.getOwnPropertyDescriptor(process, 'send');
+  const send = vi.fn();
+  Object.defineProperty(process, 'send', { configurable: true, value: send });
+
+  vi.stubEnv('NODE_ENV', 'development');
+  vi.stubEnv('MINICLAW_DURABLE_RUNTIME', 'true');
+  vi.stubEnv('MINICLAW_DURABLE_VALIDATION_MODE', 'readonly_fixture');
+  vi.stubEnv('MINICLAW_DURABLE_VALIDATION_TEST_BARRIER_CONFIG', configPath);
+  try {
+    void waitAtDurableValidationTestBarrier({
+      storeDir,
+      sessionId,
+      configFingerprint,
+    });
+    expect(send).toHaveBeenCalledWith({
+      type: 'miniclaw_durable_validation_test_barrier_v1',
+      sessionId,
+      confirmedRequests: 1,
+      callStates: ['confirmed'],
+    });
+
+    vi.stubEnv('NODE_ENV', 'production');
+    await expect(
+      waitAtDurableValidationTestBarrier({
+        storeDir,
+        sessionId,
+        configFingerprint,
+      }),
+    ).rejects.toThrow('Durable validation test barrier is unavailable');
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllEnvs();
+    if (originalSend) Object.defineProperty(process, 'send', originalSend);
+    else delete (process as NodeJS.Process & { send?: unknown }).send;
+    fs.rmSync(storeDir, { recursive: true, force: true });
+  }
+});
 
 test('recovers the same readonly Durable run after a deterministic pre-reservation barrier (synthetic provider)', async () => {
   const root = fs.mkdtempSync(
@@ -317,7 +389,7 @@ test('recovers the same readonly Durable run after a deterministic pre-reservati
       'POST',
       { name: 'Deterministic recovery fixture session' },
     );
-    expect(created.status).toBe(200);
+    expect(created.status, JSON.stringify(created.body)).toBe(200);
     const sessionId = created.body.session.id as string;
     expect(created.body.session.runtime_kind).toBe('pi-durable');
 

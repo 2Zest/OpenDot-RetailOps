@@ -21,7 +21,7 @@ export async function waitAtDurableValidationTestBarrier(input: {
     process.env.MINICLAW_DURABLE_VALIDATION_TEST_BARRIER_CONFIG;
   if (!configuredPath) return;
   if (
-    process.env.NODE_ENV !== 'test' ||
+    !['test', 'development'].includes(process.env.NODE_ENV ?? '') ||
     process.env.MINICLAW_DURABLE_RUNTIME?.trim().toLowerCase() !== 'true' ||
     process.env.MINICLAW_DURABLE_VALIDATION_MODE !== 'readonly_fixture' ||
     typeof process.send !== 'function'
