@@ -315,3 +315,20 @@ Relay 边界已经批准，但缺少确切非敏感 Provider 主机和官方模�
 - 两个真实模型 Run 的记录、审计及 Session ID 均已留存在隔离实例目录；运行容器实例目录已清理。对两个真实审计文件执行 isCompleteReadonlyValidationAudit 均返回 true。完整测试摘要与基线定向输出位置见上。
 
 当前 #8 判定为 PARTIAL：真实模型工具调用、错误回流、重复读取、Session 身份及审计持久化通过；本轮真实取消未通过。历史 usage UNKNOWN 保留。Issue #8 保持 OPEN，不解锁 #25。
+
+## 2026-11-29 R5：独立预算实例准备状态
+
+### 环境
+
+- 为落实新授权预算，未复用已用完 12/12 的 R4 实例，也未清理其历史审计；在全新 worktree / 空数据目录启动专用实例。源代码固定于当时 GitHub PR #100 HEAD e5757e646a703d2ee8759b46f886dcfdc5fd1805，工作树位于 /home/szz_user/projects/OpenDot-RetailOps-00B-01-R5-REAL。package-lock.json blob 与 PR #100 当前头一致。
+- Node v24.22.3、npm 11.19.1。Linux 依赖目录按同一锁文件复用；npm run build:all 退出码 0（backend、web、agent-runner）。Web 打包存在大 chunk 警告，无构建失败。预构建过程生成的图标产物仅在这个新工作树产生，随后按原 HEAD 恢复；没有把图标变更纳入 PR。
+- 复用 N1 已核验本地镜像 retailops/miniclaw-agent:00f，Manifest ID sha256:3be6d22242492c2eb5d57be1774e6200e767c0b49a858680d0ff4abe09c311e5，linux/amd64；未构建、下载或复制镜像。
+- 新实例使用 127.0.0.1:39478，仅 loopback 监听。/api/health 返回 healthy，/api/auth/status 为 initialized=false；全新安全 UI 正停留在管理员创建页，等待用户手动创建账号并配置 Provider。
+- fixture 为无害合成输入，目录 0700、文件 0600：A SHA-256 48fe0d820087ee0747cc8795f0d36355790b1f77224802e80319186172b97e6f，B SHA-256 39e5809bb7f079327dde42c0df4fad5c4269eeaa44afef8450bbfd4b63cde900。独立 HOME/XDG/Claude、SQLite、Session、实例、审计及 Relay 路径均指向该新工作树。没有复制 Provider 配置或密钥。
+- 本次没有创建 Agent Run、Relay 请求、审计 usage 或真实模型调用。新实例启用的只读 Relay 本地保护上限仍为 12 次请求、20,000 输入 Token 估算、4,000 输出 Token，零自动重试；它不是 Provider 强制美元限额。
+
+### 状态
+
+- 新授权预算尚未使用。旧实例历史 UNKNOWN 费用、R4 12/12 用量及真实取消未通过继续保留。
+- 用户需在新实例安全 UI 完成管理员与 DeepSeek Provider 配置后，才继续执行本 PR 剩余真实验证；密码与 Key 不进入聊天、终端、日志或 GitHub。
+- 现阶段环境准备/Build PASS；#8 新预算真实模型验证仍 NOT RUN，验收维持 PARTIAL / BLOCKED。Issue #8 保持 OPEN，PR #100 保持 Draft；不关闭、不解锁下游。
