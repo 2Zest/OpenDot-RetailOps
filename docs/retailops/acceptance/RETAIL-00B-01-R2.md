@@ -332,3 +332,17 @@ Relay 边界已经批准，但缺少确切非敏感 Provider 主机和官方模�
 - 新授权预算尚未使用。旧实例历史 UNKNOWN 费用、R4 12/12 用量及真实取消未通过继续保留。
 - 用户需在新实例安全 UI 完成管理员与 DeepSeek Provider 配置后，才继续执行本 PR 剩余真实验证；密码与 Key 不进入聊天、终端、日志或 GitHub。
 - 现阶段环境准备/Build PASS；#8 新预算真实模型验证仍 NOT RUN，验收维持 PARTIAL / BLOCKED。Issue #8 保持 OPEN，PR #100 保持 Draft；不关闭、不解锁下游。
+
+## 2026-11-29 R6：产品任务 API 取消控制回归（合成 Provider）
+
+- 新增定向产品控制测试 tests/readonly-validation-task-cancel-api.test.ts。测试通过任务运行创建 API 提交任务、以相同幂等键重复提交并核对返回同一个 runId；实际任务路由与调度器负责运行状态及取消处理。Runner 边界由受控测试替身代替，以避免启动 Docker Agent 或真实模型。
+- Runner 测试替身启动仓库实际只读 Relay，并将其上游连接到可控延迟的本地合成 Provider。通过正式取消 API 取消运行后，调度器停止任务组、客户端请求被销毁，Relay 向上游传播 AbortSignal；合成上游观察到 abort。取消后请求总数保持 1，没有新上游请求。
+- 调度器/数据库回读状态为 cancelled。Relay 审计在实例清理前后仍可按 taskRunId 查询，记录 client_cancelled 阻断、一个请求和 cancelled 终态；审计权限为 0600。Relay 服务已关闭，临时 instance 目录已清理，独立审计文件保留。
+- 命令：npm test -- --run tests/readonly-validation-task-cancel-api.test.ts tests/retailops-readonly-model-relay.test.ts tests/readonly-validation-audit.test.ts；3 个文件、29/29 通过，退出码 0。npm run typecheck 退出码 0；npm run docs:check 退出码 0（294 篇 Markdown）；git diff --check 退出码 0。
+- 此处的 Product API 是任务运行/取消控制面；测试替身替代了 runContainerAgent，因此本结果证明产品调度/API 对在途合成 Relay 请求的取消与持久审计，不等于真实 Pi Agent 容器中的完整端到端取消。未发起任何 DeepSeek 请求，未使用或重置新预算，实例 39478 未产生调用。
+- R4 真实模型取消因 UI 确认交互超时而失败的历史结果完整保留；不得用本次合成 Provider 结果改写成真实模型取消通过。真实模型完整审计/usage、运行中取消及跨 Session 行为仍未全部满足 #8 原验收契约。
+
+### R6 判定
+
+- 合成上游中断传播、取消后无新请求、同幂等键重复提交、取消终态、审计留存和临时资源清理：**合成控制验收 PASS**。
+- 真实模型取消仍 **NOT RUN / BLOCKED**；#8 保持 PARTIAL / OPEN，PR #100 不据此标 DONE，不解锁 #25。
