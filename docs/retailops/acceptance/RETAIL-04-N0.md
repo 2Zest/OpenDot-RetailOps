@@ -68,3 +68,5 @@ Runtime 集成完成后：
 - 新增 fixture 与 15 项工具边界测试，覆盖授权拒绝、schema/注入输入、固定训练来源、完整及缺失窗口、摘要语义、取消、超时和测算缺源。
 - 验证：`npm --prefix apps/retailops run typecheck` 退出码 0；`npm --prefix apps/retailops run build` 退出码 0；`npm --prefix apps/retailops test` 退出码 0，20 个测试文件 / 200 项通过。仅按包内 lockfile 执行 `npm ci --prefix apps/retailops --no-audit --no-fund`；无依赖或 lockfile 变更。
 - 当前仍未接入 `src/personal-agent/product-runtime.ts`，没有产品 API、模型自主工具调用或 Agent Trace 验收；PR #98 仍占用唯一共享 Runtime 集成路径。本阶段仅记为包级节点 PASS，不代表 Issue #25 完成。
+
+- 后续修订提交 `638766d17951fa9a7dbfaca7e66678dc99ed6b44`：将批次、商品与精确政策授权回调/Repository 异常纳入结构化拒绝边界；修订后再次执行包级 typecheck、build、全量测试（20 文件 / 200 项通过）、docs:check（295 篇）与 diff check，均退出码 0。
