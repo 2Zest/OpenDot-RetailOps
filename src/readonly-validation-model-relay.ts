@@ -32,10 +32,17 @@ export type RelayAuditRecord = {
   requests?: number;
   model?: string;
   inputTokens?: number;
+  uncachedInputTokens?: number;
+  cacheReadInputTokens?: number;
+  cacheCreationInputTokens?: number;
   outputTokens?: number;
   cumulativeInputTokens?: number;
+  cumulativeUncachedInputTokens?: number;
+  cumulativeCacheReadInputTokens?: number;
+  cumulativeCacheCreationInputTokens?: number;
   cumulativeOutputTokens?: number;
   estimatedCostUsdAtPeak?: string;
+  budgetEnforcement?: 'relay_local_guard';
 };
 
 export type ReadonlyValidationRelayLease = {
@@ -206,8 +213,14 @@ function readRelayAudit(
         'request',
         'requests',
         'inputTokens',
+        'uncachedInputTokens',
+        'cacheReadInputTokens',
+        'cacheCreationInputTokens',
         'outputTokens',
         'cumulativeInputTokens',
+        'cumulativeUncachedInputTokens',
+        'cumulativeCacheReadInputTokens',
+        'cumulativeCacheCreationInputTokens',
         'cumulativeOutputTokens',
       ];
       if (
@@ -219,9 +232,11 @@ function readRelayAudit(
             value[field] !== undefined &&
             (!Number.isSafeInteger(value[field]) || Number(value[field]) < 0),
         ) ||
-        (value.costUsd !== undefined &&
-          (typeof value.costUsd !== 'string' ||
-            !/^\d+\.\d{9}$/u.test(value.costUsd)))
+        (value.estimatedCostUsdAtPeak !== undefined &&
+          (typeof value.estimatedCostUsdAtPeak !== 'string' ||
+            !/^\d+\.\d{9}$/u.test(value.estimatedCostUsdAtPeak))) ||
+        (value.budgetEnforcement !== undefined &&
+          value.budgetEnforcement !== 'relay_local_guard')
       ) {
         continue;
       }
@@ -240,17 +255,47 @@ function readRelayAudit(
         ...(typeof value.inputTokens === 'number'
           ? { inputTokens: value.inputTokens }
           : {}),
+        ...(typeof value.uncachedInputTokens === 'number'
+          ? { uncachedInputTokens: value.uncachedInputTokens }
+          : {}),
+        ...(typeof value.cacheReadInputTokens === 'number'
+          ? { cacheReadInputTokens: value.cacheReadInputTokens }
+          : {}),
+        ...(typeof value.cacheCreationInputTokens === 'number'
+          ? { cacheCreationInputTokens: value.cacheCreationInputTokens }
+          : {}),
         ...(typeof value.outputTokens === 'number'
           ? { outputTokens: value.outputTokens }
           : {}),
         ...(typeof value.cumulativeInputTokens === 'number'
           ? { cumulativeInputTokens: value.cumulativeInputTokens }
           : {}),
+        ...(typeof value.cumulativeUncachedInputTokens === 'number'
+          ? {
+              cumulativeUncachedInputTokens:
+                value.cumulativeUncachedInputTokens,
+            }
+          : {}),
+        ...(typeof value.cumulativeCacheReadInputTokens === 'number'
+          ? {
+              cumulativeCacheReadInputTokens:
+                value.cumulativeCacheReadInputTokens,
+            }
+          : {}),
+        ...(typeof value.cumulativeCacheCreationInputTokens === 'number'
+          ? {
+              cumulativeCacheCreationInputTokens:
+                value.cumulativeCacheCreationInputTokens,
+            }
+          : {}),
         ...(typeof value.cumulativeOutputTokens === 'number'
           ? { cumulativeOutputTokens: value.cumulativeOutputTokens }
           : {}),
-        ...(typeof value.costUsd === 'string'
-          ? { estimatedCostUsdAtPeak: value.costUsd }
+        ...(typeof value.estimatedCostUsdAtPeak === 'string'
+          ? { estimatedCostUsdAtPeak: value.estimatedCostUsdAtPeak }
+          : {}),
+        ...(value.budgetEnforcement === 'relay_local_guard'
+          ? { budgetEnforcement: 'relay_local_guard' }
           : {}),
       });
     } catch {

@@ -12,7 +12,7 @@ export const RELAY_LIMITS = Object.freeze({
   requests: 12,
   inputTokens: 20_000,
   outputTokens: 4_000,
-  costUsd: '0.0108',
+  estimatedCostUsdAtPeak: '0.0108',
 });
 
 const UPSTREAM_MODEL_IDS = new Set([
@@ -27,9 +27,9 @@ const MAX_SSE_EVENT_BYTES = 1024 * 1024;
 const INPUT_TOKEN_SAFETY_OVERHEAD = 256;
 // DeepSeek 官方峰值价按输入未命中 0.30 美元/百万 token、输出 1.20 美元/百万 token 计；采用峰值保守核算。
 // 价格来源（2026-11-29 查阅）：https://api-docs.deepseek.com/quick_start/pricing/
-const MAX_COST_NANO_USD = 10_800_000;
-const PEAK_INPUT_NANO_USD_PER_TOKEN = 300;
-const PEAK_OUTPUT_NANO_USD_PER_TOKEN = 1_200;
+const MAX_COST_NANO_USD = 10_800_000n;
+const PEAK_INPUT_NANO_USD_PER_TOKEN = 300n;
+const PEAK_OUTPUT_NANO_USD_PER_TOKEN = 1_200n;
 const ANTHROPIC_VERSION = '2023-06-01';
 const STREAM_EVENTS = new Set([
   'message_start',
@@ -146,11 +146,18 @@ function readUsage(usage, requireOutput, requireInput = true) {
     'cache_creation_input_tokens',
     true,
   );
+  const totalInput = input + cacheRead + cacheCreate;
+  if (!Number.isSafeInteger(totalInput)) {
+    throw new RelayFailure('usage_invalid');
+  }
   const output = requireOutput
     ? readNonNegativeInteger(usage.output_tokens, 'output_tokens', false)
     : null;
   return {
-    inputTokens: input + cacheRead + cacheCreate,
+    inputTokens: totalInput,
+    uncachedInputTokens: input,
+    cacheReadInputTokens: cacheRead,
+    cacheCreationInputTokens: cacheCreate,
     outputTokens: output,
   };
 }
@@ -377,7 +384,9 @@ function makeAuditSink(sink) {
 }
 
 function formatUsd(nanoUsd) {
-  return (nanoUsd / 1_000_000_000).toFixed(9);
+  const whole = nanoUsd / 1_000_000_000n;
+  const fraction = (nanoUsd % 1_000_000_000n).toString().padStart(9, '0');
+  return whole.toString() + '.' + fraction;
 }
 
 export function createReadonlyModelRelay(options) {
@@ -413,8 +422,11 @@ export function createReadonlyModelRelay(options) {
   const state = {
     requests: 0,
     inputTokens: 0,
+    uncachedInputTokens: 0,
+    cacheReadInputTokens: 0,
+    cacheCreationInputTokens: 0,
     outputTokens: 0,
-    costNanoUsd: 0,
+    costNanoUsd: 0n,
     actualModels: new Set(),
     fingerprints: new Set(),
     active: false,
@@ -435,8 +447,17 @@ export function createReadonlyModelRelay(options) {
         reason: safeReason,
         requests: state.requests,
         inputTokens: usage?.inputTokens ?? state.inputTokens,
+        uncachedInputTokens:
+          usage?.uncachedInputTokens ?? state.uncachedInputTokens,
+        cacheReadInputTokens:
+          usage?.cacheReadInputTokens ?? state.cacheReadInputTokens,
+        cacheCreationInputTokens:
+          usage?.cacheCreationInputTokens ?? state.cacheCreationInputTokens,
         outputTokens: usage?.outputTokens ?? state.outputTokens,
-        costUsd: formatUsd(usage?.costNanoUsd ?? state.costNanoUsd),
+        estimatedCostUsdAtPeak: formatUsd(
+          usage?.costNanoUsd ?? state.costNanoUsd,
+        ),
+        budgetEnforcement: 'relay_local_guard',
       });
     } catch {
       // 审计通道故障时维持阻断；不尝试输出异常内容。
@@ -447,8 +468,12 @@ export function createReadonlyModelRelay(options) {
     return Object.freeze({
       requests: state.requests,
       inputTokens: state.inputTokens,
+      uncachedInputTokens: state.uncachedInputTokens,
+      cacheReadInputTokens: state.cacheReadInputTokens,
+      cacheCreationInputTokens: state.cacheCreationInputTokens,
       outputTokens: state.outputTokens,
-      costUsd: formatUsd(state.costNanoUsd),
+      estimatedCostUsdAtPeak: formatUsd(state.costNanoUsd),
+      budgetEnforcement: 'relay_local_guard',
       actualModels: Object.freeze([...state.actualModels].sort()),
       blockedReason: state.blockedReason,
       active: state.active,
@@ -486,11 +511,30 @@ export function createReadonlyModelRelay(options) {
 
   function recordUsage(usage, actualModel) {
     const inputTokens = state.inputTokens + usage.inputTokens;
+    const uncachedInputTokens =
+      state.uncachedInputTokens + usage.uncachedInputTokens;
+    const cacheReadInputTokens =
+      state.cacheReadInputTokens + usage.cacheReadInputTokens;
+    const cacheCreationInputTokens =
+      state.cacheCreationInputTokens + usage.cacheCreationInputTokens;
     const outputTokens = state.outputTokens + usage.outputTokens;
+    if (
+      !Number.isSafeInteger(inputTokens) ||
+      !Number.isSafeInteger(uncachedInputTokens) ||
+      !Number.isSafeInteger(cacheReadInputTokens) ||
+      !Number.isSafeInteger(cacheCreationInputTokens) ||
+      !Number.isSafeInteger(outputTokens)
+    ) {
+      throw new RelayFailure('usage_invalid');
+    }
+    // 本地预算按峰值未命中输入价核算全部输入，作为保守估算，而非 Provider 账单。
     const costNanoUsd =
-      inputTokens * PEAK_INPUT_NANO_USD_PER_TOKEN +
-      outputTokens * PEAK_OUTPUT_NANO_USD_PER_TOKEN;
+      BigInt(inputTokens) * PEAK_INPUT_NANO_USD_PER_TOKEN +
+      BigInt(outputTokens) * PEAK_OUTPUT_NANO_USD_PER_TOKEN;
     state.inputTokens = inputTokens;
+    state.uncachedInputTokens = uncachedInputTokens;
+    state.cacheReadInputTokens = cacheReadInputTokens;
+    state.cacheCreationInputTokens = cacheCreationInputTokens;
     state.outputTokens = outputTokens;
     state.costNanoUsd = costNanoUsd;
     state.actualModels.add(actualModel);
@@ -498,6 +542,9 @@ export function createReadonlyModelRelay(options) {
     if (inputTokens > RELAY_LIMITS.inputTokens) {
       markBlocked('usage_budget_exceeded', {
         inputTokens,
+        uncachedInputTokens,
+        cacheReadInputTokens,
+        cacheCreationInputTokens,
         outputTokens,
         costNanoUsd,
       });
@@ -506,6 +553,9 @@ export function createReadonlyModelRelay(options) {
     if (outputTokens > RELAY_LIMITS.outputTokens) {
       markBlocked('usage_budget_exceeded', {
         inputTokens,
+        uncachedInputTokens,
+        cacheReadInputTokens,
+        cacheCreationInputTokens,
         outputTokens,
         costNanoUsd,
       });
@@ -514,6 +564,9 @@ export function createReadonlyModelRelay(options) {
     if (costNanoUsd > MAX_COST_NANO_USD) {
       markBlocked('usage_budget_exceeded', {
         inputTokens,
+        uncachedInputTokens,
+        cacheReadInputTokens,
+        cacheCreationInputTokens,
         outputTokens,
         costNanoUsd,
       });
@@ -525,10 +578,17 @@ export function createReadonlyModelRelay(options) {
         request: state.requests,
         model: actualModel,
         inputTokens: usage.inputTokens,
+        uncachedInputTokens: usage.uncachedInputTokens,
+        cacheReadInputTokens: usage.cacheReadInputTokens,
+        cacheCreationInputTokens: usage.cacheCreationInputTokens,
         outputTokens: usage.outputTokens,
         cumulativeInputTokens: inputTokens,
+        cumulativeUncachedInputTokens: uncachedInputTokens,
+        cumulativeCacheReadInputTokens: cacheReadInputTokens,
+        cumulativeCacheCreationInputTokens: cacheCreationInputTokens,
         cumulativeOutputTokens: outputTokens,
-        costUsd: formatUsd(costNanoUsd),
+        estimatedCostUsdAtPeak: formatUsd(costNanoUsd),
+        budgetEnforcement: 'relay_local_guard',
       });
     } catch {
       markBlocked('audit_failure');
@@ -614,6 +674,7 @@ export function createReadonlyModelRelay(options) {
           }
           started = true;
           actualModel = normalizeResponseModel(data.message.model);
+          // DeepSeek 的 message_start.usage 是初始 usage；仅最终 message_delta.usage 计入本次请求。
         } else if (event === 'message_delta') {
           if (!started || stopped || finalUsage) {
             throw new RelayFailure('usage_invalid');
@@ -677,7 +738,23 @@ export function createReadonlyModelRelay(options) {
   }
 
   async function handleRequest(request, response) {
-    if (request.url !== '/anthropic/v1/messages') {
+    if (request.method === 'GET' && request.url === '/_health') {
+      const body = JSON.stringify({ status: 'ready' });
+      response.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        'content-length': Buffer.byteLength(body),
+      });
+      response.end(body);
+      return;
+    }
+
+    // Pi SDK 1.3.0 calls Anthropic beta.messages.create and appends this
+    // fixed query. Do not forward it upstream or accept arbitrary parameters.
+    if (
+      request.url !== '/anthropic/v1/messages' &&
+      request.url !== '/anthropic/v1/messages?beta=true'
+    ) {
       jsonResponse(response, 404, 'route_not_found');
       return;
     }
@@ -740,6 +817,14 @@ export function createReadonlyModelRelay(options) {
       return;
     }
 
+    // The body read above is asynchronous. Recheck and claim the single-flight
+    // slot in the same synchronous section as budget and request reservations.
+    if (state.active) {
+      markBlocked('concurrent_request');
+      jsonResponse(response, 429, 'concurrent_request');
+      return;
+    }
+
     const fingerprint = createHash('sha256').update(rawBody).digest('hex');
     if (state.fingerprints.has(fingerprint)) {
       markBlocked('duplicate_request');
@@ -779,17 +864,18 @@ export function createReadonlyModelRelay(options) {
       return;
     }
     const estimatedCostNanoUsd =
-      (state.inputTokens + inputUpperBound) * PEAK_INPUT_NANO_USD_PER_TOKEN +
-      (state.outputTokens + maxTokens) * PEAK_OUTPUT_NANO_USD_PER_TOKEN;
+      BigInt(state.inputTokens + inputUpperBound) *
+        PEAK_INPUT_NANO_USD_PER_TOKEN +
+      BigInt(state.outputTokens + maxTokens) * PEAK_OUTPUT_NANO_USD_PER_TOKEN;
     if (estimatedCostNanoUsd > MAX_COST_NANO_USD) {
       markBlocked('cost_budget');
       jsonResponse(response, 429, 'cost_budget');
       return;
     }
 
+    state.active = true;
     state.fingerprints.add(fingerprint);
     state.requests += 1;
-    state.active = true;
     const controller = new AbortController();
     let upstreamStarted = false;
     let settled = false;

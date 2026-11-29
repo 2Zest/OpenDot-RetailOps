@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { request as httpRequest } from 'node:http';
+import { anthropicProvider } from '@earendil-works/pi-ai/providers/anthropic';
 import {
   MODEL_ID,
   RELAY_LIMITS,
@@ -123,6 +124,43 @@ function streamEvent(name, value) {
   return 'event: ' + name + '\ndata: ' + JSON.stringify(value) + '\n\n';
 }
 
+function delayedRequestRelay(port, body) {
+  const rawBody = JSON.stringify(body);
+  const splitAt = Math.max(1, Math.floor(rawBody.length / 2));
+  const request = httpRequest({
+    hostname: '127.0.0.1',
+    port,
+    method: 'POST',
+    path: '/anthropic/v1/messages',
+    headers: {
+      'content-type': 'application/json',
+      'content-length': Buffer.byteLength(rawBody),
+      'x-api-key': CLIENT_TOKEN,
+    },
+  });
+  const result = new Promise((resolve, reject) => {
+    request.on('response', (response) => {
+      const chunks = [];
+      response.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+      response.on('end', () =>
+        resolve({
+          status: response.statusCode ?? 0,
+          text: Buffer.concat(chunks).toString('utf8'),
+        }),
+      );
+    });
+    request.once('error', reject);
+  });
+  request.flushHeaders();
+  request.write(rawBody.slice(0, splitAt));
+  return {
+    result,
+    complete() {
+      request.end(rawBody.slice(splitAt));
+    },
+  };
+}
+
 function waitFor(predicate, timeoutMs = 1_000) {
   const start = Date.now();
   return new Promise((resolve, reject) => {
@@ -189,6 +227,29 @@ afterEach(async () => {
 });
 
 describe('只读模型 Relay', () => {
+  it('仅为启动探测提供无凭据健康端点', async () => {
+    let calls = 0;
+    const { relay, port } = await startRelay(async () => {
+      calls += 1;
+      return jsonUpstream(messageResponse());
+    });
+
+    const result = await requestRelay(
+      port,
+      {},
+      {
+        method: 'GET',
+        path: '/_health',
+        token: false,
+      },
+    );
+
+    expect(result.status).toBe(200);
+    expect(JSON.parse(result.text)).toEqual({ status: 'ready' });
+    expect(calls).toBe(0);
+    expect(relay.snapshot().requests).toBe(0);
+  });
+
   it('只向固定上游转发获准模型，并记录脱敏后的最终用量', async () => {
     const calls = [];
     const fetchImpl = async (url, init) => {
@@ -227,20 +288,47 @@ describe('只读模型 Relay', () => {
       model: MODEL_ID,
       inputTokens: 16,
       outputTokens: 4,
+      uncachedInputTokens: 16,
+      cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0,
       cumulativeInputTokens: 16,
+      cumulativeUncachedInputTokens: 16,
+      cumulativeCacheReadInputTokens: 0,
+      cumulativeCacheCreationInputTokens: 0,
       cumulativeOutputTokens: 4,
-      costUsd: '0.000009600',
+      estimatedCostUsdAtPeak: '0.000009600',
+      budgetEnforcement: 'relay_local_guard',
     });
     expect(relay.snapshot()).toMatchObject({
       requests: 1,
       inputTokens: 16,
+      uncachedInputTokens: 16,
+      cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0,
       outputTokens: 4,
-      costUsd: '0.000009600',
+      estimatedCostUsdAtPeak: '0.000009600',
+      budgetEnforcement: 'relay_local_guard',
       blockedReason: null,
     });
     const auditText = JSON.stringify(events);
     expect(auditText).not.toContain(UPSTREAM_TEST_KEY);
     expect(auditText).not.toContain('合成测试回复');
+  });
+
+  it('只接受 Pi SDK 所需的固定 beta query，不接受其他 endpoint 参数', async () => {
+    let calls = 0;
+    const { relay, port } = await startRelay(async () => {
+      calls += 1;
+      return jsonUpstream(messageResponse());
+    });
+
+    const result = await requestRelay(port, validRequest(), {
+      path: '/anthropic/v1/messages?beta=true&target=other',
+    });
+
+    expect(result.status).toBe(404);
+    expect(JSON.parse(result.text).code).toBe('route_not_found');
+    expect(calls).toBe(0);
   });
 
   it('拒绝未授权客户端和非获准工具，且不发上游请求', async () => {
@@ -395,6 +483,117 @@ describe('只读模型 Relay', () => {
     expect(relay.snapshot().blockedReason).toBe('provider_tool_denied');
   });
 
+  it('锁定 Pi SDK 的 Anthropic endpoint、认证、model 与 SSE 可通过 Relay', async () => {
+    let capturedUpstream;
+    const upstreamSse =
+      streamEvent('message_start', {
+        type: 'message_start',
+        message: {
+          id: 'msg-sdk-relay',
+          type: 'message',
+          role: 'assistant',
+          model: MODEL_ID,
+          content: [],
+          usage: { input_tokens: 4 },
+        },
+      }) +
+      streamEvent('content_block_start', {
+        type: 'content_block_start',
+        index: 0,
+        content_block: { type: 'text', text: '' },
+      }) +
+      streamEvent('content_block_delta', {
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'text_delta', text: 'SDK 到 Relay 的合成回复' },
+      }) +
+      streamEvent('content_block_stop', {
+        type: 'content_block_stop',
+        index: 0,
+      }) +
+      streamEvent('message_delta', {
+        type: 'message_delta',
+        delta: { stop_reason: 'end_turn', stop_sequence: null },
+        usage: {
+          input_tokens: 4,
+          cache_read_input_tokens: 3,
+          output_tokens: 5,
+        },
+      }) +
+      streamEvent('message_stop', { type: 'message_stop' });
+    const { relay, port } = await startRelay(async (url, init) => {
+      capturedUpstream = { url: String(url), init };
+      return new Response(upstreamSse, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    });
+    let sdkRequest;
+    const sdkFetch = (input, init) => {
+      sdkRequest = {
+        url: String(input),
+        method: init.method,
+        headers: Object.fromEntries(new Headers(init.headers).entries()),
+        body: JSON.parse(init.body),
+      };
+      return globalThis.fetch(input, init);
+    };
+    const anthropic = anthropicProvider();
+    const model = {
+      ...anthropic.getModels()[0],
+      id: MODEL_ID,
+      baseUrl: 'http://127.0.0.1:' + String(port) + '/anthropic',
+    };
+    const stream = anthropic.streamSimple(
+      model,
+      {
+        messages: [
+          {
+            role: 'user',
+            content: [{ type: 'text', text: '用 SSE 返回一次合成回复' }],
+          },
+        ],
+      },
+      {
+        apiKey: CLIENT_TOKEN,
+        maxTokens: 64,
+        fetch: sdkFetch,
+      },
+    );
+    const events = [];
+    for await (const event of stream) events.push(event);
+
+    expect(sdkRequest.url).toBe(
+      'http://127.0.0.1:' + String(port) + '/anthropic/v1/messages?beta=true',
+    );
+    expect(sdkRequest.method).toBe('POST');
+    expect(sdkRequest.headers['x-api-key']).toBe(CLIENT_TOKEN);
+    expect(sdkRequest.headers['anthropic-version']).toBe('2023-06-01');
+    expect(sdkRequest.body).toMatchObject({
+      model: MODEL_ID,
+      stream: true,
+      max_tokens: 64,
+    });
+    expect(JSON.stringify(events)).toContain('SDK 到 Relay 的合成回复');
+    expect(capturedUpstream.url).toBe(UPSTREAM_URL);
+    expect(capturedUpstream.init.method).toBe('POST');
+    expect(capturedUpstream.init.headers['x-api-key']).toBe(UPSTREAM_TEST_KEY);
+    expect(capturedUpstream.init.headers['anthropic-version']).toBe(
+      '2023-06-01',
+    );
+    const forwarded = JSON.parse(capturedUpstream.init.body);
+    expect(forwarded.model).toBe(MODEL_ID);
+    expect(forwarded.stream).toBe(true);
+    expect(forwarded.max_tokens).toBe(64);
+    expect(relay.snapshot()).toMatchObject({
+      inputTokens: 7,
+      uncachedInputTokens: 4,
+      cacheReadInputTokens: 3,
+      outputTokens: 5,
+      blockedReason: null,
+    });
+  });
+
   it('读取 SSE 最终 usage 并核算真实输入输出用量', async () => {
     const body =
       streamEvent('message_start', {
@@ -407,7 +606,7 @@ describe('只读模型 Relay', () => {
           content: [],
           stop_reason: null,
           stop_sequence: null,
-          usage: { input_tokens: 23 },
+          usage: { input_tokens: 23, cache_read_input_tokens: 2 },
         },
       }) +
       streamEvent('content_block_start', {
@@ -427,7 +626,12 @@ describe('只读模型 Relay', () => {
       streamEvent('message_delta', {
         type: 'message_delta',
         delta: { stop_reason: 'tool_use', stop_sequence: null },
-        usage: { input_tokens: 23, output_tokens: 7 },
+        usage: {
+          input_tokens: 23,
+          cache_read_input_tokens: 7,
+          cache_creation_input_tokens: 2,
+          output_tokens: 7,
+        },
       }) +
       streamEvent('message_stop', { type: 'message_stop' });
     const { relay, events, port } = await startRelay(
@@ -443,15 +647,24 @@ describe('只读模型 Relay', () => {
     expect(result.status).toBe(200);
     expect(result.text).toContain('message_stop');
     expect(relay.snapshot()).toMatchObject({
-      inputTokens: 23,
+      inputTokens: 32,
+      uncachedInputTokens: 23,
+      cacheReadInputTokens: 7,
+      cacheCreationInputTokens: 2,
       outputTokens: 7,
-      costUsd: '0.000015300',
+      estimatedCostUsdAtPeak: '0.000018000',
+      budgetEnforcement: 'relay_local_guard',
       blockedReason: null,
     });
     expect(events.at(-1)).toMatchObject({
       event: 'usage',
-      inputTokens: 23,
+      inputTokens: 32,
+      uncachedInputTokens: 23,
+      cacheReadInputTokens: 7,
+      cacheCreationInputTokens: 2,
       outputTokens: 7,
+      estimatedCostUsdAtPeak: '0.000018000',
+      budgetEnforcement: 'relay_local_guard',
     });
   });
 
@@ -490,6 +703,32 @@ describe('只读模型 Relay', () => {
     expect(relay.snapshot().blockedReason).toBe('usage_missing');
     expect(relay.snapshot().inputTokens).toBe(0);
     expect(events.some((event) => event.event === 'usage')).toBe(false);
+  });
+
+  it('限制令牌生命周期为十分钟，过期后不再调用上游', async () => {
+    let currentTime = 10_000;
+    let calls = 0;
+    const { relay, port } = await startRelay(
+      async () => {
+        calls += 1;
+        return jsonUpstream(messageResponse());
+      },
+      {
+        now: () => currentTime,
+        tokenExpiresAt: currentTime + 10 * 60 * 1000,
+      },
+    );
+
+    currentTime += 10 * 60 * 1000;
+    const expired = await requestRelay(port, validRequest());
+
+    expect(expired.status).toBe(401);
+    expect(JSON.parse(expired.text).code).toBe('token_expired');
+    expect(calls).toBe(0);
+    expect(relay.snapshot()).toMatchObject({
+      requests: 0,
+      blockedReason: 'token_expired',
+    });
   });
 
   it('客户端取消会中止上游并锁定本次 Relay', async () => {
@@ -531,6 +770,82 @@ describe('只读模型 Relay', () => {
     expect(relay.snapshot().requests).toBe(1);
     expect(relay.snapshot().inputTokens).toBe(0);
   });
+
+  it.each([
+    ['A', 0],
+    ['B', 1],
+  ])(
+    '延迟请求体并发到达时只预留一次上游与预算（%s请求先完成）',
+    async (_label, firstIndex) => {
+      let calls = 0;
+      let releaseUpstream;
+      const upstreamGate = new Promise((resolve) => {
+        releaseUpstream = resolve;
+      });
+      const { relay, port } = await startRelay(async () => {
+        calls += 1;
+        await upstreamGate;
+        return jsonUpstream(
+          messageResponse({ input_tokens: 512, output_tokens: 3 }),
+        );
+      });
+      let receivedRequests = 0;
+      const onRequest = () => {
+        receivedRequests += 1;
+      };
+      relay.server.on('request', onRequest);
+
+      const requests = [
+        delayedRequestRelay(
+          port,
+          validRequest({
+            messages: [{ role: 'user', content: '并发请求 A' }],
+          }),
+        ),
+        delayedRequestRelay(
+          port,
+          validRequest({
+            messages: [{ role: 'user', content: '并发请求 B' }],
+          }),
+        ),
+      ];
+      try {
+        await waitFor(() => receivedRequests === 2);
+        requests[firstIndex].complete();
+        await waitFor(() => calls === 1);
+        requests[1 - firstIndex].complete();
+
+        await waitFor(
+          () => relay.snapshot().blockedReason === 'concurrent_request',
+        );
+        expect(calls).toBe(1);
+        expect(relay.snapshot()).toMatchObject({
+          requests: 1,
+          inputTokens: 0,
+          outputTokens: 0,
+          active: true,
+        });
+
+        releaseUpstream();
+        const results = await Promise.all(requests.map(({ result }) => result));
+        expect(results.map(({ status }) => status).sort()).toEqual([200, 429]);
+        expect(calls).toBe(1);
+        expect(relay.snapshot()).toMatchObject({
+          requests: 1,
+          inputTokens: 512,
+          uncachedInputTokens: 512,
+          cacheReadInputTokens: 0,
+          cacheCreationInputTokens: 0,
+          outputTokens: 3,
+          blockedReason: 'concurrent_request',
+          active: false,
+        });
+      } finally {
+        releaseUpstream();
+        relay.server.off('request', onRequest);
+      }
+    },
+  );
 
   it('相同请求拒绝重放，且请求数上限按上游调用计数', async () => {
     let calls = 0;
@@ -598,7 +913,7 @@ describe('只读模型 Relay', () => {
     expect(relay.snapshot().blockedReason).toBe('input_budget');
   });
 
-  it('按峰值价格和 Provider 最终 usage 执行总预算', async () => {
+  it('以 Provider 最终 usage 对照本地峰值费用估算预算', async () => {
     const { relay, port } = await startRelay(async () =>
       jsonUpstream(
         messageResponse({ input_tokens: 20_000, output_tokens: 4_000 }),
@@ -610,8 +925,12 @@ describe('只读模型 Relay', () => {
     expect(result.status).toBe(200);
     expect(relay.snapshot()).toMatchObject({
       inputTokens: 20_000,
+      uncachedInputTokens: 20_000,
+      cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0,
       outputTokens: 4_000,
-      costUsd: '0.010800000',
+      estimatedCostUsdAtPeak: '0.010800000',
+      budgetEnforcement: 'relay_local_guard',
       blockedReason: null,
     });
     const next = await requestRelay(
