@@ -35,6 +35,7 @@ interface SessionSidebarProps {
   onSelectSession: (id: string | null) => void;
   onCreateSession?: () => void;
   onCreateCloudSession?: () => void;
+  onCreateNodeDurableSession?: () => void;
   isCreatingSession?: boolean;
   onRenameSession?: (id: string, name: string) => void;
   onDeleteSession: (id: string) => void;
@@ -113,6 +114,7 @@ export function SessionSidebar({
   onSelectSession,
   onCreateSession,
   onCreateCloudSession,
+  onCreateNodeDurableSession,
   isCreatingSession = false,
   onRenameSession,
   onDeleteSession,
@@ -181,6 +183,18 @@ export function SessionSidebar({
                 aria-label="新建云端会话"
               >
                 云端会话
+              </button>
+            )}
+            {canModify && onCreateNodeDurableSession && (
+              <button
+                type="button"
+                onClick={onCreateNodeDurableSession}
+                disabled={isCreatingSession}
+                className="min-h-9 rounded-md px-2 text-xs text-muted-foreground hover:bg-accent disabled:opacity-60"
+                aria-label="新建 Node Durable 会话"
+                title="使用 Node Durable Runtime"
+              >
+                Node Durable
               </button>
             )}
             {canModify && onCreateSession && (

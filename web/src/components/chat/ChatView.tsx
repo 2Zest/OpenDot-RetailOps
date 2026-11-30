@@ -152,9 +152,12 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
   const [resetLoading, setResetLoading] = useState(false);
   const [creatingSession, setCreatingSession] = useState(false);
   const [cloudWorkspace, setCloudWorkspace] = useState<string | null>(null);
+  const [nodeDurableWorkspace, setNodeDurableWorkspace] =
+    useState<string | null>(null);
   useEffect(() => {
     let active = true;
     setCloudWorkspace(null);
+    setNodeDurableWorkspace(null);
     void api
       .get<{ options: string[] }>(
         `/api/groups/${encodeURIComponent(groupJid)}/session-runtimes`,
@@ -162,6 +165,8 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
       .then((result) => {
         if (active && result.options.includes('cloudflare-durable'))
           setCloudWorkspace(groupJid);
+        if (active && result.options.includes('node-durable'))
+          setNodeDurableWorkspace(groupJid);
       })
       .catch(() => {});
     return () => {
@@ -716,7 +721,7 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
   };
 
   const handleCreateSession = useCallback(
-    async (runtime?: 'cloudflare-durable') => {
+    async (runtime?: 'node-durable' | 'cloudflare-durable') => {
       if (creatingSession) return;
       setCreatingSession(true);
       try {
@@ -895,6 +900,11 @@ export function ChatView({ groupJid, onBack, headerLeft }: ChatViewProps) {
       onCreateCloudSession={
         cloudWorkspace === groupJid
           ? () => void handleCreateSession('cloudflare-durable')
+          : undefined
+      }
+      onCreateNodeDurableSession={
+        nodeDurableWorkspace === groupJid
+          ? () => void handleCreateSession('node-durable')
           : undefined
       }
       isCreatingSession={creatingSession}

@@ -68,3 +68,20 @@
 - /chat/main 的既有 Miniclaw 会话不是目标 Product Runtime，界面显示执行进程异常退出；未向该 Host Runner 提交任务，也未将它当作 Product Runtime 成功。
 - 最小解决建议：在隔离验证 UI 的会话创建操作显式传入既有 API 已支持的 node-durable runtime（普通工作区默认仍不变），并补 UI/路由回归；此项需主控批准为本任务的代码范围，当前未修改任何源码。备选使用 Bot Group Handoff 会改变 #25 的验收入口与调用拓扑，也需主控确认，不能冒充原直接 Product Runtime 会话。
 - 本节真实工具调用、Native Trace、模型用量均为 NOT_RUN；#25 保持 OPEN / IN_PROGRESS，预算仍为 0 次已用。后续须在批准并解决入口后，仅做一次已授权多工具分析任务。
+
+
+## 最小 Node Durable UI 入口授权与 N0 补充（2026-11-30）
+
+- 用户批准增加最小 UI 支持：仅当 `GET /api/groups/:jid/session-runtimes` 明确返回 `node-durable` 时，侧栏才显示专用创建入口；普通“新建会话”继续不传 Runtime，默认行为保持不变。
+- 冻结新增修改路径：`web/src/components/chat/ChatView.tsx`、`web/src/components/chat/SessionSidebar.tsx`、`web/src/stores/chat.ts`、`web/src/components/chat/SessionSidebar.test.tsx`，以及本验收回执。只复用现有运行时发现 API 与会话创建 API；不修改后端、Runtime、权限、工具、预算、Provider、数据结构或依赖。
+- 验收范围：Web 类型检查/构建；在独立 39481 实例中确认专用按钮仅由 API 能力响应启用，点击后创建记录的 Runtime 为 `pi-durable`，默认新建入口没有改变；创建空会话不产生模型调用。完成该验证后才允许提交已授权的一次真实多工具任务。
+- 此 UI 增补不改变原 RETAIL-04 任务验收标准，也不代表真实模型验收已通过。
+
+
+## Node Durable UI 入口验收结果（2026-11-30）
+
+- Web 前端从 `web/` 构建后，在隔离实例 `127.0.0.1:39481` 重新加载页面，产品 UI 无障碍树显示专用“新建 Node Durable 会话”按钮，同时保留普通“新建会话”按钮。接口驱动的能力判断与普通默认路径均已由代码及组件回归覆盖。
+- 定向回归：`./node_modules/.bin/vitest run web/src/components/chat/SessionSidebar.test.tsx`，1 个文件、2/2 项通过；`web/node_modules/.bin/tsc --noEmit` 退出码 0；在 `web/` 执行 `./node_modules/.bin/vite build` 退出码 0（Vite 报现有大 chunk 提示）。
+- `npm run docs:check` 通过（298 个 Markdown 文件）；`git diff --check` 通过。
+- 因桌面自动化检测到浏览器正有用户输入，且无障碍点击没有可用窗口坐标，我没有继续操控该页面。只读数据库回读显示 `product_session_runtimes=0`、`product_session_inputs=0`、`task_runs=0`；尚未证明点击后创建的记录为 `pi-durable`。实例 health 仍为 HTTP 200。
+- 没有发送模型请求；本轮模型请求数、fixture 任务工具调用数和账本使用量均为 0。不得将此 UI 入口验证写成真实模型验收。#25 保持 OPEN / IN_PROGRESS。

@@ -454,7 +454,7 @@ interface ChatState {
     jid: string,
     name?: string,
     description?: string,
-    runtime?: 'cloudflare-durable',
+    runtime?: 'node-durable' | 'cloudflare-durable',
   ) => Promise<AgentInfo | null>;
   renameConversation: (
     jid: string,
