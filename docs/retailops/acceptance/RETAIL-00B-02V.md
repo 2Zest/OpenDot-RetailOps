@@ -448,3 +448,37 @@ Durable Validation ledger 对 usageEvidence=invalid 不再同时归类为 usage_
 - 全量根测试：退出码 1；8 个失败文件已在集成基线复现，历史失败保留。
 - 没有发起新的真实模型请求。#25 的真实零售多工具调用和 #16 的真实 Durable 同一 Task 恢复均未验证；#16 历史 uncertain / UNKNOWN 费用继续保留。
 - #16 继续 OPEN / BLOCKED；#25 继续 OPEN / IN_PROGRESS。没有关闭 Issue、解锁 #18/#27 或更改 DAG。
+
+
+## R12：真实 Node Durable 同一任务恢复验收（2026-11-30）
+
+本补记更新前文“真实恢复仍 BLOCKED / NOT RUN”的状态，但保留历史记载、R5/R8 uncertain 账本、UNKNOWN 费用及既往取消失败。本轮未读取、删除或重置旧实例 39479 数据，也未发起额外正常模型任务。
+
+### 隔离实例与原生恢复
+
+- 独立实例仅监听 `127.0.0.1:39480`，使用新的 SQLite、数据目录和只读 fixture；未访问原 Home。通过专用产品 UI 配置 DeepSeek Anthropic Messages：`https://api.deepseek.com/anthropic`，模型 `deepseek-flash`。凭据未进入报告或命令行。
+- Product Runtime Session `0e0bed6e-47c4-4b48-a286-f77978a6381d`；Runtime `pi-durable`；Conversation `1`、Submission `9`、Task `15`；产品输入 ID `b2d94b0f-ff63-41c0-80a6-b884f94751d8`。
+- 用户只提交一次读取 `fixture-a.txt` 的提示。真实模型自主发起 `read_workspace_file`，不是程序注入工具调用。
+- 专属开发同步屏障在第一条真实请求结算后、下一次预算预约前暂停；确认无 reserved/dispatched 请求或其他在途调用。中断前事件为：用户 entry 8 → assistant tool call entry 12（Task 10）→ 工具 Task 13 terminal → tool result entry 14 → generation Task 15 running。Task 15 原生 checkpoint 已提交，cutoff 为 entry 14；结果含专用 fixture 标记 `SAFE_FIXTURE_A`。SQLite integrity check 为 `ok`。
+- 终止专属进程后移除屏障并重启同一实例，复用原 SQLite、Conversation、Submission、Task。原生 Durable 恢复继续唯一活跃任务；未创建新 Task 或重发输入。Task 15 于 `2026-11-30T06:56:20.713Z` 到达 completed，assistant entry 16 返回读取结果。恢复前后只有一个工具 Task 13 和一条 tool result entry 14，读取没有重复执行；预算账本连续。
+- fixture A/B 前后 SHA-256 一致：A `3c1d88aea2ad40c4cbda27fb45193d41903be4e7af0eac9b99a90e47aeb47d6d`；B `cfb933347839c92a09be83d0bceb10e4c3dbf10187e618455afc84a594a6e126`。同步屏障已移除。
+
+### 真实 usage 与预算
+
+独立本地预算上限仍为 12 次请求、20,000 输入 Token 估算、4,000 输出 Token、每次最多 256 输出 Token、零自动重试；本次只发出两次请求。预算是本地保护，不是 Provider 强制费用上限。
+
+| 阶段 | 输入估算 | Provider input | cache read | output | 总 Token |
+|---|---:|---:|---:|---:|---:|
+| 首次真实调用 | 950 | 299 | 128 | 52 | 479 |
+| 原生恢复后继续 | 1,425 | 242 | 256 | 26 | 524 |
+| 合计 | 2,375 | 541 | 384 | 78 | 1,003 |
+
+两次 usage 完整，无自动重试，恢复诊断为空。账本 `cost.total=0` 不代表免费；实际账单仍为 **UNKNOWN**。按当日公开价格估算约 **US$0.00026**，非账单凭证。Key、请求正文均未持久化到本报告。
+
+### 测试与结论
+
+- `npm test -- --run tests/durable-validation-budget.test.ts tests/durable-validation-policy.test.ts tests/durable-validation-runtime.test.ts tests/durable-validation-process-recovery.test.ts`：4 文件 / 19 项通过，退出码 0。
+- `npm run demo:durable-runtime`：5 文件 / 26 项通过，退出码 0；Harness 恢复、幂等、失败及取消是合成控制测试，不冒充真实模型证据。
+- 根仓库全量测试此前退出码 1 的 8 个已知基线失败仍保留，未改断言，不宣称全量通过。
+- **真实 DeepSeek Node Durable 同一原生 Task 经 checkpoint 中断后恢复至 completed：PASS。** 历史 uncertain、UNKNOWN 费用及真实取消失败记录保留。重复请求、取消、失败等其他控制场景仍以合成测试为证。
+- npm run docs:check：297 篇 Markdown 通过，退出码 0；git diff --check：退出码 0。PR #98 / Issue #16 提交本补记后进入 **REVIEW**；此补记不关闭 Issue、不解锁 #18。#25 仍遵循原 DAG，PR #98 未合并前不改变其依赖门槛。
