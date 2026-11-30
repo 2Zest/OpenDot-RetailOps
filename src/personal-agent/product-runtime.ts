@@ -1,4 +1,8 @@
 import { deviceNodesEnabled } from './device-node-settings.js';
+import {
+  executeRetailOpsReadWithAuthorization,
+  hasActiveRetailOpsAdminAuthority,
+} from './retailops-tool-authorization.js';
 import { provisionComputerSession } from './computer-session-provision.js';
 import {
   withCapabilityScopeLocks,
@@ -260,6 +264,101 @@ import {
 type RetailOpsReadDatabase = ReturnType<typeof openRetailOpsDatabase>;
 let retailOpsReadDatabase: RetailOpsReadDatabase | undefined;
 
+type RetailOpsValidationScope = {
+  readonly storeId: number;
+  readonly skuId: number;
+  readonly productId: string;
+  readonly batchId: string;
+  readonly policyId: string;
+  readonly policyRevision: string;
+};
+
+function retailOpsValidationScope(): RetailOpsValidationScope | undefined {
+  const mode = process.env.MINICLAW_RETAILOPS_VALIDATION_MODE;
+  if (mode === undefined || mode === 'false') return undefined;
+  if (mode !== 'true')
+    throw new Error('RetailOps validation mode configuration rejected');
+
+  const raw = process.env.MINICLAW_RETAILOPS_VALIDATION_SCOPE;
+  if (!raw || raw.length > 4096)
+    throw new Error('RetailOps validation scope configuration required');
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    throw new Error('RetailOps validation scope configuration rejected');
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new Error('RetailOps validation scope configuration rejected');
+  const scope = value as Record<string, unknown>;
+  const expectedKeys = [
+    'batchId',
+    'policyId',
+    'policyRevision',
+    'productId',
+    'skuId',
+    'storeId',
+  ];
+  if (
+    Object.keys(scope).sort().join(',') !== expectedKeys.join(',') ||
+    !Number.isSafeInteger(scope.storeId) ||
+    !Number.isSafeInteger(scope.skuId) ||
+    (scope.storeId as number) < 0 ||
+    (scope.skuId as number) < 0 ||
+    ['productId', 'batchId', 'policyId', 'policyRevision'].some(
+      (key) =>
+        typeof scope[key] !== 'string' ||
+        !(scope[key] as string).trim() ||
+        (scope[key] as string).length > 128 ||
+        (scope[key] as string).trim() !== scope[key],
+    )
+  )
+    throw new Error('RetailOps validation scope configuration rejected');
+
+  const stores = retailOpsReadStoreAllowlist();
+  if (!stores || stores.length !== 1 || stores[0] !== scope.storeId)
+    throw new Error('RetailOps validation store allowlist mismatch');
+
+  return scope as RetailOpsValidationScope;
+}
+
+function assertRetailOpsValidationProvider(
+  scope: RetailOpsValidationScope | undefined,
+  runtime: { readonly provider_id: string | null },
+  model: { readonly modelId: string },
+  configuration: {
+    readonly id: string;
+    readonly api: string;
+    readonly baseUrl: string;
+    readonly modelId: string;
+  },
+): void {
+  if (!scope) return;
+  const providerId = process.env.MINICLAW_RETAILOPS_VALIDATION_PROVIDER_ID;
+  const modelId = process.env.MINICLAW_RETAILOPS_VALIDATION_MODEL_ID;
+  const api = process.env.MINICLAW_RETAILOPS_VALIDATION_API;
+  const baseUrl = process.env.MINICLAW_RETAILOPS_VALIDATION_BASE_URL;
+  if (
+    !providerId ||
+    !modelId ||
+    !api ||
+    !baseUrl ||
+    runtime.provider_id !== providerId ||
+    configuration.id !== providerId ||
+    model.modelId !== modelId ||
+    configuration.modelId !== modelId ||
+    configuration.api !== api ||
+    configuration.baseUrl !== baseUrl
+  )
+    throw new Error('RetailOps validation Provider pin mismatch');
+  const endpoint = new URL(configuration.baseUrl);
+  if (
+    endpoint.protocol !== 'https:' &&
+    !['127.0.0.1', '::1', 'localhost'].includes(endpoint.hostname)
+  )
+    throw new Error('RetailOps validation Provider must use HTTPS');
+}
+
 function retailOpsReadStoreAllowlist(): number[] | undefined {
   const raw = process.env.MINICLAW_RETAILOPS_READ_STORE_IDS;
   if (raw === undefined || raw.trim() === '') return undefined;
@@ -314,11 +413,13 @@ function retailOpsReadDb(): RetailOpsReadDatabase {
 }
 
 function activeRetailOpsAdmin(ownerId: string): boolean {
-  const user = getUserById(ownerId);
-  return user?.status === 'active' && user.role === 'admin';
+  return hasActiveRetailOpsAdminAuthority(getUserById(ownerId));
 }
 
-function createRetailOpsPiParameters(name: string) {
+function createRetailOpsPiParameters(
+  name: string,
+  validationScope?: RetailOpsValidationScope,
+) {
   const dateWindow = () =>
     Type.Object({
       start: Type.String(),
@@ -327,16 +428,24 @@ function createRetailOpsPiParameters(name: string) {
   switch (name) {
     case 'retailops_get_product':
       return Type.Object({
-        productId: Type.String({ minLength: 1, maxLength: 128 }),
+        productId: validationScope
+          ? Type.Literal(validationScope.productId)
+          : Type.String({ minLength: 1, maxLength: 128 }),
       });
     case 'retailops_get_batch':
       return Type.Object({
-        batchId: Type.String({ minLength: 1, maxLength: 128 }),
+        batchId: validationScope
+          ? Type.Literal(validationScope.batchId)
+          : Type.String({ minLength: 1, maxLength: 128 }),
       });
     case 'retailops_estimate_demand':
       return Type.Object({
-        storeId: Type.Number({ minimum: 0 }),
-        skuId: Type.Number({ minimum: 0 }),
+        storeId: validationScope
+          ? Type.Literal(validationScope.storeId)
+          : Type.Number({ minimum: 0 }),
+        skuId: validationScope
+          ? Type.Literal(validationScope.skuId)
+          : Type.Number({ minimum: 0 }),
         method: Type.Union([
           Type.Literal('HISTORICAL_MEAN'),
           Type.Literal('NO_STOCKOUT_DAY_MEAN'),
@@ -346,9 +455,15 @@ function createRetailOpsPiParameters(name: string) {
       });
     case 'retailops_measure_markdown':
       return Type.Object({
-        batchId: Type.String({ minLength: 1, maxLength: 128 }),
-        policyId: Type.String({ minLength: 1, maxLength: 128 }),
-        policyRevision: Type.String({ minLength: 1, maxLength: 128 }),
+        batchId: validationScope
+          ? Type.Literal(validationScope.batchId)
+          : Type.String({ minLength: 1, maxLength: 128 }),
+        policyId: validationScope
+          ? Type.Literal(validationScope.policyId)
+          : Type.String({ minLength: 1, maxLength: 128 }),
+        policyRevision: validationScope
+          ? Type.Literal(validationScope.policyRevision)
+          : Type.String({ minLength: 1, maxLength: 128 }),
       });
     default:
       throw new Error('Unknown RetailOps read tool registration');
@@ -1080,6 +1195,15 @@ export class ProductRuntimeService {
     if (this.stopping || !/^[a-f0-9-]{36}$/i.test(sessionId))
       throw new Error('Runtime Session identity unavailable');
     const runtime = this.authorize(sessionId);
+    const validationScope = retailOpsValidationScope();
+    if (
+      validationScope &&
+      (runtime.goal_id ||
+        memberSessionLease(sessionId) ||
+        groupSessionOrigin(sessionId) ||
+        handoffForProductSession(sessionId))
+    )
+      throw new Error('RetailOps validation requires a standalone Session');
     const authorize = (tool?: string) => {
       this.assertNodeOwnership(sessionId);
       assertBotHandoffAuthority(sessionId, { execute: true, tool });
@@ -1183,6 +1307,12 @@ export class ProductRuntimeService {
       },
       { allowContainerWorkspace: !!groupSessionOrigin(sessionId) },
       deviceImages,
+    );
+    assertRetailOpsValidationProvider(
+      validationScope,
+      runtime,
+      model,
+      productModelConfiguration(runtime.workspace_jid, runtime.provider_id),
     );
     const authorizeTool = async (
       tool: string,
@@ -1568,8 +1698,14 @@ export class ProductRuntimeService {
       },
     });
     const retailOpsTools = (() => {
-      const storeIds = retailOpsReadStoreAllowlist();
-      if (!storeIds || !activeRetailOpsAdmin(runtime.owner_user_id)) return [];
+      const configuredStoreIds = retailOpsReadStoreAllowlist();
+      const storeIds = validationScope
+        ? [validationScope.storeId]
+        : configuredStoreIds;
+      const isAdmin = activeRetailOpsAdmin(runtime.owner_user_id);
+      if (validationScope && !isAdmin)
+        throw new Error('RetailOps validation requires an active admin');
+      if (!storeIds || !isAdmin) return [];
       const database = retailOpsReadDb();
       const repositories = {
         products: new SqliteProductRepository(database),
@@ -1587,26 +1723,83 @@ export class ProductRuntimeService {
           value: new Date().toISOString(),
         }),
         allowedStoreIds: storeIds,
-        canReadProduct: () => activeRetailOpsAdmin(runtime.owner_user_id),
-        canReadBatch: () => activeRetailOpsAdmin(runtime.owner_user_id),
-        canReadPolicy: () => activeRetailOpsAdmin(runtime.owner_user_id),
+        canReadProduct: (product) =>
+          activeRetailOpsAdmin(runtime.owner_user_id) &&
+          (!validationScope || product.id === validationScope.productId),
+        canReadBatch: (batch) =>
+          activeRetailOpsAdmin(runtime.owner_user_id) &&
+          (!validationScope || batch.id === validationScope.batchId),
+        canReadPolicy: (policy) =>
+          activeRetailOpsAdmin(runtime.owner_user_id) &&
+          (!validationScope ||
+            (policy.id === validationScope.policyId &&
+              policy.revision === validationScope.policyRevision)),
       });
+      if (
+        validationScope &&
+        definitions
+          .map(({ name }) => name)
+          .sort()
+          .join(',') !==
+          [
+            'retailops_estimate_demand',
+            'retailops_get_batch',
+            'retailops_get_product',
+            'retailops_measure_markdown',
+          ].join(',')
+      )
+        throw new Error('RetailOps validation tool allowlist mismatch');
       return definitions.map((definition) =>
         defineTool({
           name: definition.name,
           description: definition.description,
-          parameters: createRetailOpsPiParameters(definition.name),
+          parameters: createRetailOpsPiParameters(
+            definition.name,
+            validationScope,
+          ),
           replay: 'safe',
           async execute(args, api, context) {
             const verify = await authorizeTool(definition.name, api);
-            if (!activeRetailOpsAdmin(runtime.owner_user_id))
-              throw new Error('RETAILOPS_READ_AUTHORITY_REVOKED');
-            const result = await definition.execute(args, {
-              signal: context.abortSignal,
-            });
-            verify();
-            if (!activeRetailOpsAdmin(runtime.owner_user_id))
-              throw new Error('RETAILOPS_READ_AUTHORITY_REVOKED');
+            const verifyRetailOpsAuthority = () => {
+              verify();
+              if (!activeRetailOpsAdmin(runtime.owner_user_id))
+                throw new Error('RETAILOPS_READ_AUTHORITY_REVOKED');
+              if (
+                JSON.stringify(retailOpsValidationScope()) !==
+                JSON.stringify(validationScope)
+              )
+                throw new Error('RETAILOPS_VALIDATION_SCOPE_CHANGED');
+            };
+            const result = await executeRetailOpsReadWithAuthorization(
+              verifyRetailOpsAuthority,
+              () => {
+                if (
+                  validationScope &&
+                  ((definition.name === 'retailops_get_product' &&
+                    (args as { productId?: unknown }).productId !==
+                      validationScope.productId) ||
+                    (definition.name === 'retailops_get_batch' &&
+                      (args as { batchId?: unknown }).batchId !==
+                        validationScope.batchId) ||
+                    (definition.name === 'retailops_estimate_demand' &&
+                      ((args as { storeId?: unknown }).storeId !==
+                        validationScope.storeId ||
+                        (args as { skuId?: unknown }).skuId !==
+                          validationScope.skuId)) ||
+                    (definition.name === 'retailops_measure_markdown' &&
+                      ((args as { batchId?: unknown }).batchId !==
+                        validationScope.batchId ||
+                        (args as { policyId?: unknown }).policyId !==
+                          validationScope.policyId ||
+                        (args as { policyRevision?: unknown })
+                          .policyRevision !== validationScope.policyRevision)))
+                )
+                  throw new Error('RETAILOPS_VALIDATION_SCOPE_REJECTED');
+                return definition.execute(args, {
+                  signal: context.abortSignal,
+                });
+              },
+            );
             return {
               output: [{ type: 'text' as const, text: JSON.stringify(result) }],
             };
@@ -1623,6 +1816,7 @@ export class ProductRuntimeService {
       ...retailOpsTools,
     ];
     const selectBaseTools = () => {
+      if (validationScope) return retailOpsTools;
       const capabilities = memberSessionLease(sessionId)
         ? (JSON.parse(
             assertMemberAuthority(sessionId).grant.tool_capabilities,
@@ -1883,17 +2077,19 @@ export class ProductRuntimeService {
       const mcpExecutionOwner = randomUUID();
       // Opening the Harness acquired the exclusive native database lease.
       // No approved external process is started by a competing owner.
-      const mcp = await openSessionMcp({
-        sessionId,
-        ownerId: runtime.owner_user_id,
-        authorize,
-        newConsents: this.startingMcpConsents,
-      });
+      const mcp = validationScope
+        ? undefined
+        : await openSessionMcp({
+            sessionId,
+            ownerId: runtime.owner_user_id,
+            authorize,
+            newConsents: this.startingMcpConsents,
+          });
       closeMcp = async () => {
         deviceImages.clear();
-        await mcp.close();
+        await mcp?.close();
       };
-      if (mcp.entries.length) {
+      if (mcp?.entries.length) {
         const dot = productModelConfiguration(
           runtime.workspace_jid,
           runtime.provider_id,
@@ -2006,12 +2202,13 @@ export class ProductRuntimeService {
         : undefined;
       if (mcpExtension) registry.install(mcpExtension);
       const extensions = mcpExtension ? [extension, mcpExtension] : [extension];
-      recoverMcpDispatches(
-        sessionId,
-        runtime.owner_user_id,
-        mcpExecutionOwner,
-        authorize,
-      );
+      if (!validationScope)
+        recoverMcpDispatches(
+          sessionId,
+          runtime.owner_user_id,
+          mcpExecutionOwner,
+          authorize,
+        );
       // Pi's OS-backed owner has been acquired; a previous local owner cannot
       // keep its model capacity alive. Unknown usage remains conservatively charged.
       recoverMemberModelAccounting(sessionId, this.epoch);
@@ -2030,7 +2227,7 @@ export class ProductRuntimeService {
       const syncGroupContract = async () => {
         const origin = groupSessionOrigin(sessionId);
         const member = memberSessionLease(sessionId),
-          key = `${member ? `member:${member.id}` : 'serial'}:${JSON.stringify(mcp.grants())}`;
+          key = `${member ? `member:${member.id}` : 'serial'}:${JSON.stringify(mcp?.grants() ?? [])}`;
         if (configuredContract === key) return;
         authorize();
         const base = selectBaseTools();

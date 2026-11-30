@@ -86,7 +86,8 @@ test('Product Runtime exposes only authorized RetailOps reads and persists the t
   const root = fs.mkdtempSync(path.join('/tmp', 'retailops-product-tools-'));
   const repository = process.cwd();
   const providerRequests: Record<string, any>[] = [];
-  let observedToolResult = '';
+  const observedToolResults: string[] = [];
+  const runtimeEnv: Record<string, string> = {};
   let webPort = 0;
   let origin = '';
   let child: ChildProcess | undefined;
@@ -103,38 +104,78 @@ test('Product Runtime exposes only authorized RetailOps reads and persists the t
     const toolNames = ((body.tools ?? []) as Record<string, any>[]).map(
       (tool) => tool.function?.name,
     );
-    expect(toolNames).toContain('retailops_get_product');
-    expect(toolNames).toContain('retailops_get_batch');
-    expect(toolNames).toContain('retailops_estimate_demand');
-    expect(toolNames).toContain('retailops_measure_markdown');
-    expect(
-      toolNames.some((name) =>
-        /(^|_)(bash|sql|mcp|purchase|write)(_|$)/iu.test(name),
+    expect([...toolNames].sort()).toEqual([
+      'retailops_estimate_demand',
+      'retailops_get_batch',
+      'retailops_get_product',
+      'retailops_measure_markdown',
+    ]);
+    observedToolResults.splice(
+      0,
+      observedToolResults.length,
+      ...toolResults.map((message: Record<string, unknown>) =>
+        String(message.content ?? ''),
       ),
-    ).toBe(false);
-    const delta = toolResults.length
-      ? (() => {
-          observedToolResult = String(toolResults[0].content ?? '');
-          return {
-            role: 'assistant',
-            content: 'RETAILOPS_PRODUCT_TOOL_TRACE_COMPLETE',
-          };
-        })()
-      : {
+    );
+    const calls = [
+      {
+        name: 'retailops_get_product',
+        args: { productId: 'product-retailops-runtime-fixture' },
+      },
+      {
+        name: 'retailops_get_product',
+        args: { productId: 'product-outside-retailops-fixture' },
+      },
+      {
+        name: 'retailops_get_batch',
+        args: { batchId: 'batch-retailops-runtime-fixture' },
+      },
+      {
+        name: 'retailops_estimate_demand',
+        args: {
+          storeId: 7,
+          skuId: 42,
+          method: 'HISTORICAL_MEAN',
+          sourceWindow: { start: '2026-11-26', end: '2026-11-29' },
+          targetWindow: { start: '2026-12-01', end: '2026-12-02' },
+        },
+      },
+      {
+        name: 'retailops_measure_markdown',
+        args: {
+          batchId: 'batch-retailops-runtime-fixture',
+          policyId: 'policy-retailops-runtime-fixture',
+          policyRevision: 'policy-fixture-v1',
+        },
+      },
+      {
+        name: 'read_personal_memory',
+        args: { query: 'should not be registered' },
+      },
+      {
+        name: 'retailops_delete_product',
+        args: { productId: 'product-retailops-runtime-fixture' },
+      },
+    ];
+    const nextCall = calls[toolResults.length];
+    const delta = nextCall
+      ? {
           role: 'assistant',
           tool_calls: [
             {
               index: 0,
-              id: 'retailops-product-read-1',
+              id: 'retailops-validation-call-' + toolResults.length,
               type: 'function',
               function: {
-                name: 'retailops_get_product',
-                arguments: JSON.stringify({
-                  productId: 'product-retailops-runtime-fixture',
-                }),
+                name: nextCall.name,
+                arguments: JSON.stringify(nextCall.args),
               },
             },
           ],
+        }
+      : {
+          role: 'assistant',
+          content: 'RETAILOPS_PRODUCT_TOOL_TRACE_COMPLETE',
         };
     const packet = (value: unknown, finish: string | null) =>
       'data: ' +
@@ -192,8 +233,8 @@ test('Product Runtime exposes only authorized RetailOps reads and persists the t
           TZ: 'UTC',
           MINICLAW_WEB_BIND_LOOPBACK: 'true',
           MINICLAW_DURABLE_RUNTIME: 'true',
-          MINICLAW_RETAILOPS_READ_STORE_IDS: '7',
           PLUGIN_AUTO_SCAN: 'false',
+          ...runtimeEnv,
         },
         stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       },
@@ -279,6 +320,26 @@ test('Product Runtime exposes only authorized RetailOps reads and persists the t
       customEnv: { MINICLAW_MODEL_API: 'openai-completions' },
     });
     expect(configured.status).toBe(201);
+    const providerId = configured.body.id as string;
+    expect(providerId).toBeTruthy();
+    runtimeEnv.MINICLAW_RETAILOPS_VALIDATION_MODE = 'true';
+    runtimeEnv.MINICLAW_RETAILOPS_READ_STORE_IDS = '7';
+    runtimeEnv.MINICLAW_RETAILOPS_VALIDATION_SCOPE = JSON.stringify({
+      storeId: 7,
+      skuId: 42,
+      productId: 'product-retailops-runtime-fixture',
+      batchId: 'batch-retailops-runtime-fixture',
+      policyId: 'policy-retailops-runtime-fixture',
+      policyRevision: 'policy-fixture-v1',
+    });
+    runtimeEnv.MINICLAW_RETAILOPS_VALIDATION_PROVIDER_ID = providerId;
+    runtimeEnv.MINICLAW_RETAILOPS_VALIDATION_MODEL_ID =
+      'retailops-fixture-model';
+    runtimeEnv.MINICLAW_RETAILOPS_VALIDATION_API = 'openai-completions';
+    runtimeEnv.MINICLAW_RETAILOPS_VALIDATION_BASE_URL =
+      'http://127.0.0.1:' + providerPort + '/v1';
+    await stop();
+    await start();
     const groups = (await request('/api/groups')).body.groups as Record<
       string,
       { folder: string }
@@ -287,7 +348,11 @@ test('Product Runtime exposes only authorized RetailOps reads and persists the t
     const created = await request(
       '/api/groups/' + encodeURIComponent(jid) + '/sessions',
       'POST',
-      { name: 'RetailOps read tool fixture', requestId: randomUUID() },
+      {
+        name: 'RetailOps read tool fixture',
+        requestId: randomUUID(),
+        runtime: 'node-durable',
+      },
     );
     expect(created.status).toBe(200);
     const sessionId = created.body.session.id as string;
@@ -312,11 +377,22 @@ test('Product Runtime exposes only authorized RetailOps reads and persists the t
         (input: Record<string, unknown>) => input.state === 'completed',
       ),
     );
-    expect(providerRequests).toHaveLength(2);
-    expect(observedToolResult).toContain('FOUND');
-    expect(observedToolResult).toContain('product-retailops-runtime-fixture');
-    expect(observedToolResult).toContain('SIMULATED');
-    expect(observedToolResult).not.toContain('FIXTURE_SECRET');
+    expect(providerRequests).toHaveLength(8);
+    expect(observedToolResults).toHaveLength(7);
+    expect(observedToolResults[0]).toContain('FOUND');
+    expect(observedToolResults[0]).toContain(
+      'product-retailops-runtime-fixture',
+    );
+    expect(observedToolResults[0]).toContain('SIMULATED');
+    expect(observedToolResults[0]).not.toContain('FIXTURE_SECRET');
+    expect(observedToolResults[1]).toMatch(/invalid|literal|schema|tool/iu);
+    expect(observedToolResults[2]).toContain('FOUND');
+    expect(observedToolResults[2]).toContain('batch-retailops-runtime-fixture');
+    expect(observedToolResults[3]).toContain('DATA_SOURCE_UNAVAILABLE');
+    expect(observedToolResults[4]).toContain('DATA_SOURCE_UNAVAILABLE');
+    expect(observedToolResults[5]).toMatch(/unknown|not found|tool/iu);
+    expect(observedToolResults[6]).toMatch(/unknown|not found|tool/iu);
+    expect(observedToolResults.join('\n')).not.toContain('FIXTURE_SECRET');
 
     const sessionDatabase = path.join(
       root,
@@ -335,10 +411,112 @@ test('Product Runtime exposes only authorized RetailOps reads and persists the t
     } finally {
       database.close();
     }
+
+    const callsBeforeMissingStoreConfig = providerRequests.length;
+    await stop();
+    delete runtimeEnv.MINICLAW_RETAILOPS_READ_STORE_IDS;
+    await start();
+    const invalidGroups = (await request('/api/groups')).body.groups as Record<
+      string,
+      { folder: string }
+    >;
+    const invalidJid = Object.keys(invalidGroups).find((value) =>
+      value.startsWith('web:'),
+    )!;
+    const invalidSession = await request(
+      '/api/groups/' + encodeURIComponent(invalidJid) + '/sessions',
+      'POST',
+      {
+        name: 'Missing store scope',
+        requestId: randomUUID(),
+        runtime: 'node-durable',
+      },
+    );
+    expect(invalidSession.status).toBe(200);
+    const invalidSessionId = invalidSession.body.session.id as string;
+    const missingStoreRequestId = randomUUID();
+    const missingStoreRun = await request('/api/messages', 'POST', {
+      chatJid: invalidJid,
+      agentId: invalidSessionId,
+      requestId: missingStoreRequestId,
+      content: 'This request must fail closed without a store allowlist.',
+      followUpBehavior: 'queue',
+    });
+    if (missingStoreRun.status < 400) {
+      const runtimeUrl =
+        '/api/groups/' +
+        encodeURIComponent(invalidJid) +
+        '/sessions/' +
+        invalidSessionId +
+        '/runtime';
+      let failedInput: Record<string, unknown> | undefined;
+      await waitFor(async () => {
+        const runtime = await request(runtimeUrl);
+        failedInput = (runtime.body.inputs as Record<string, unknown>[]).find(
+          (input) => input.request_id === missingStoreRequestId,
+        );
+        return failedInput?.state === 'failed';
+      });
+      expect(failedInput?.state).toBe('failed');
+    } else {
+      expect(missingStoreRun.status).toBeGreaterThanOrEqual(400);
+    }
+    expect(providerRequests).toHaveLength(callsBeforeMissingStoreConfig);
+
+    await stop();
+    runtimeEnv.MINICLAW_RETAILOPS_READ_STORE_IDS = '7';
+    const authDatabase = new DatabaseSync(
+      path.join(root, 'data/db/messages.db'),
+    );
+    try {
+      const changed = authDatabase
+        .prepare("UPDATE users SET role = 'member' WHERE username = ?")
+        .run('retailops_admin_fixture');
+      expect(Number(changed.changes)).toBe(1);
+    } finally {
+      authDatabase.close();
+    }
+    await start();
+
+    const localPiFallback = await request(
+      '/api/groups/' + encodeURIComponent(jid) + '/sessions',
+      'POST',
+      {
+        name: 'Validation mode must not downgrade',
+        requestId: randomUUID(),
+        runtime: 'local-pi',
+      },
+    );
+    expect(localPiFallback.status).toBe(409);
+
+    const nonAdminRequestId = randomUUID();
+    const callsBeforeNonAdmin = providerRequests.length;
+    const nonAdminRun = await request('/api/messages', 'POST', {
+      chatJid: jid,
+      agentId: sessionId,
+      requestId: nonAdminRequestId,
+      content:
+        'This existing Durable request must fail closed for a non-admin owner.',
+      followUpBehavior: 'queue',
+    });
+    if (nonAdminRun.status < 400) {
+      let failedInput: Record<string, unknown> | undefined;
+      await waitFor(async () => {
+        const runtime = await request(runtimeUrl);
+        failedInput = (
+          runtime.body.inputs as Record<string, unknown>[] | undefined
+        )?.find((input) => input.request_id === nonAdminRequestId);
+        return failedInput?.state === 'failed';
+      });
+      expect(failedInput?.state).toBe('failed');
+    } else {
+      expect(nonAdminRun.status).toBeGreaterThanOrEqual(400);
+    }
+    expect(providerRequests).toHaveLength(callsBeforeNonAdmin);
   } finally {
     await stop();
     provider.closeAllConnections();
     await new Promise<void>((resolve) => provider.close(() => resolve()));
     fs.rmSync(root, { recursive: true, force: true });
   }
-});
+}, 120_000);

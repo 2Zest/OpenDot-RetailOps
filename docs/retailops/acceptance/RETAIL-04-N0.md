@@ -80,3 +80,24 @@ Runtime 集成完成后：
 - Product Runtime 仅在当前用户仍为 active admin 且宿主明确设置非空 MINICLAW_RETAILOPS_READ_STORE_IDS 时注册工具；缺省不暴露工具，非法列表拒绝启用。数据固定在隔离的 DATA_DIR/retailops/retailops.sqlite，沿用已存在的迁移和只读 Repository 方法；工具执行不得调用 Repository save、SQL、MCP 或写接口。模型参数不提供权限或 store grant。
 - Markdown 成本/价格解析器没有真实来源；包级正向只使用所有来源均明确标记 SIMULATED 的可信合成快照。产品入口仍对无可信 resolver fail closed，不将 SIMULATED 数据放入产品 DB。
 - 验收命令冻结：npm --prefix apps/retailops run build、npm --prefix apps/retailops run typecheck、npm --prefix apps/retailops test、npm run typecheck、npm test -- --run tests/retailops-product-tools.test.ts、npm run docs:check、git diff --check；所有运行使用隔离临时 DATA_DIR、独立 loopback 端口、无害 RetailOps fixture 与合成 Provider，不发真实模型请求。
+
+## R10 范围增量：专属验证 Session 权限冻结（2026-11-30）
+
+基于 PR #102 HEAD c239a9b6f833aa78a1e8dc69c700820969a95991，本轮继续由 #102 独占 src/personal-agent/product-runtime.ts。PR #98 不修改该文件。新增允许路径：
+
+- src/personal-agent/product-model.ts：专属验证模式的会话运行时选择守卫；R10 产品入口实测发现非管理员创建会话可静默降级到 local-pi，必须在模型选择入口禁止降级。仅验证模式生效，普通 Session 兼容。
+- src/personal-agent/retailops-tool-authorization.ts：工具执行前后重新校验宿主授权。
+- tests/retailops-tool-authorization.test.ts：管理员资格及在途权限撤销测试。
+- tests/retailops-product-tools.test.ts：专属验证模式、精确工具目录、实体范围、Provider 固定及缺少门店 allowlist 集成回归。
+- 本文件与 docs/retailops/acceptance/RETAIL-04.md：记录本轮冻结与结果。
+
+专属验证模式仅由宿主环境变量 MINICLAW_RETAILOPS_VALIDATION_MODE=true 开启。该模式拒绝缺失、非法或互相矛盾的配置，不回退到普通工具集合。启动 Runtime 前必须同时固定 Provider ID、API、HTTPS Base URL（本地合成 Provider 仅允许 loopback HTTP）、Model ID；并用 MINICLAW_RETAILOPS_VALIDATION_SCOPE 固定单个 store、SKU、product、batch、policy ID 和 revision。该 store 必须与唯一的 MINICLAW_RETAILOPS_READ_STORE_IDS 一致。只接受独立普通 Durable Session；Goal、Handoff、Group/Member Session 被拒绝。
+
+专属模式的模型可见工具和执行目录均严格为 retailops_get_product、retailops_get_batch、retailops_estimate_demand、retailops_measure_markdown。参数 Schema 与服务端执行层均绑定同一组实体 ID；每次执行前后复核 active-admin 与范围配置。Artifact、Memory、Device、MCP、Subagent/Group 工具不会安装到该 Session；普通 Session 不启用该模式，继续原有工具选择逻辑。
+
+数据权限边界：现有 Product、Batch、Policy 契约没有 store ownership 字段。因此普通 active admin 对这些实体执行的是管理员级全局读取授权；MINICLAW_RETAILOPS_READ_STORE_IDS 仅限制历史需求数据的 store 查询，不能解释为商品/批次/政策的门店级权限。V0 专属验证进一步通过可信宿主的单实体 ID allowlist 限制为一个商品、一个批次、一项政策及一个 store/SKU，不新增表或迁移。产品与批次关系仍由既有业务契约校验。
+
+成本边界：专属验证集成使用固定的 loopback 合成 Provider；不使用真实凭据。该模式没有独立于 #98 的真实模型预算账本，因此不得发起真实模型请求。待全部合成安全测试和组合兼容通过后，再提交明确的 #25 独立请求/Token/费用预算与固定线上 Provider 方案审批。
+
+
+R10 最终工程验证：build:all、typecheck、RetailOps 包测试 202/202、文档与 diff 检查通过。根全量测试退出码 1（548 文件通过、9 失败、13 跳过；3908 测试通过、5 失败、44 跳过）；8 个失败文件签名与既有记录相同，另有 Group Discussion 容器 Workspace 用例未分类失败。详见 RETAIL-04.md。
