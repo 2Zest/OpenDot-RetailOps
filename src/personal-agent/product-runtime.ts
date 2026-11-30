@@ -75,6 +75,7 @@ import {
 import { DATA_DIR, STORE_DIR } from '../config.js';
 import {
   createRetailOpsReadTools,
+  createRetailOpsValidationMarkdownSnapshot,
   openRetailOpsDatabase,
   SqliteBatchRepository,
   SqliteDraftRepository,
@@ -272,6 +273,10 @@ type RetailOpsValidationScope = {
   readonly policyId: string;
   readonly policyRevision: string;
 };
+
+function retailOpsValidationDisablesPrivateMemory(): boolean {
+  return retailOpsValidationScope() !== undefined;
+}
 
 function retailOpsValidationScope(): RetailOpsValidationScope | undefined {
   const mode = process.env.MINICLAW_RETAILOPS_VALIDATION_MODE;
@@ -1308,12 +1313,13 @@ export class ProductRuntimeService {
       { allowContainerWorkspace: !!groupSessionOrigin(sessionId) },
       deviceImages,
     );
-    assertRetailOpsValidationProvider(
-      validationScope,
-      runtime,
-      model,
-      productModelConfiguration(runtime.workspace_jid, runtime.provider_id),
-    );
+    if (validationScope)
+      assertRetailOpsValidationProvider(
+        validationScope,
+        runtime,
+        model,
+        productModelConfiguration(runtime.workspace_jid, runtime.provider_id),
+      );
     const authorizeTool = async (
       tool: string,
       api: { conversationId: ConversationId; taskId: number },
@@ -1718,10 +1724,36 @@ export class ProductRuntimeService {
       const definitions = createRetailOpsReadTools({
         repositories,
         publicHistory: new SqlitePublicHistoryRepository(database),
-        asOf: () => ({
-          basis: 'INSTANT',
-          value: new Date().toISOString(),
-        }),
+        asOf: () =>
+          validationScope
+            ? {
+                basis: 'DATE_ONLY',
+                value: new Date().toISOString().slice(0, 10),
+                timeZone: 'UTC',
+              }
+            : {
+                basis: 'INSTANT',
+                value: new Date().toISOString(),
+              },
+        ...(validationScope
+          ? {
+              markdownSnapshotResolver: (request) => {
+                const batch = repositories.batches.findById(request.batchId);
+                const policy = repositories.policies.findByIdAndRevision(
+                  request.policyId,
+                  request.policyRevision,
+                );
+                if (!batch || !policy)
+                  throw new Error('RetailOps validation fixture is unavailable');
+                return createRetailOpsValidationMarkdownSnapshot({
+                  batch,
+                  policy,
+                  asOf: request.asOf,
+                  signal: request.signal,
+                });
+              },
+            }
+          : {}),
         allowedStoreIds: storeIds,
         canReadProduct: (product) =>
           activeRetailOpsAdmin(runtime.owner_user_id) &&
@@ -1965,6 +1997,7 @@ export class ProductRuntimeService {
               }
             }
             if (
+              !validationScope &&
               !memberSessionLease(sessionId) &&
               !groupSessionOrigin(sessionId)
             ) {
@@ -2546,13 +2579,15 @@ export class ProductRuntimeService {
         row.created_at,
         false,
       );
-      try {
-        armMem0PrivateCapture(row.id, runtime.owner_user_id);
-      } catch {
-        logger.warn(
-          { sessionId, inputId: row.id },
-          'Optional Mem0 capture intent unavailable',
-        );
+      if (!retailOpsValidationDisablesPrivateMemory()) {
+        try {
+          armMem0PrivateCapture(row.id, runtime.owner_user_id);
+        } catch {
+          logger.warn(
+            { sessionId, inputId: row.id },
+            'Optional Mem0 capture intent unavailable',
+          );
+        }
       }
     });
     this.stalledSessions.delete(sessionId);
@@ -2628,26 +2663,28 @@ export class ProductRuntimeService {
         throw error;
       }
     }
-    if (freshlyAdmitted) {
-      try {
-        await freezeMem0PrivateRecall(
-          input.id,
-          this.authorize(input.session_id).owner_user_id,
-        );
-      } catch {
-        logger.warn(
-          { sessionId: input.session_id, inputId: input.id },
-          'Optional Mem0 recall unavailable; continuing original input',
-        );
-      }
-    } else {
-      try {
-        await awaitPendingMem0PrivateRecall(input.id);
-      } catch {
-        logger.warn(
-          { sessionId: input.session_id, inputId: input.id },
-          'Optional Mem0 recall preparation unavailable',
-        );
+    if (!retailOpsValidationDisablesPrivateMemory()) {
+      if (freshlyAdmitted) {
+        try {
+          await freezeMem0PrivateRecall(
+            input.id,
+            this.authorize(input.session_id).owner_user_id,
+          );
+        } catch {
+          logger.warn(
+            { sessionId: input.session_id, inputId: input.id },
+            'Optional Mem0 recall unavailable; continuing original input',
+          );
+        }
+      } else {
+        try {
+          await awaitPendingMem0PrivateRecall(input.id);
+        } catch {
+          logger.warn(
+            { sessionId: input.session_id, inputId: input.id },
+            'Optional Mem0 recall preparation unavailable',
+          );
+        }
       }
     }
     const owner = await this.owner(input.session_id);
@@ -2757,7 +2794,7 @@ export class ProductRuntimeService {
       },
       failure,
     );
-    if (result.completed) {
+    if (result.completed && !retailOpsValidationDisablesPrivateMemory()) {
       try {
         finalizeMem0PrivateCapture(
           input.id,
@@ -2789,7 +2826,7 @@ export class ProductRuntimeService {
     // The terminal revision must reach clients even if the native watch fired
     // before the failure receipt was committed.
     this.publishUpdate(input.session_id);
-    if (result.completed)
+    if (result.completed && !retailOpsValidationDisablesPrivateMemory())
       void dispatchMem0PrivateCapture(input.id).catch(() =>
         logger.warn(
           { sessionId: input.session_id, inputId: input.id },
@@ -2971,39 +3008,40 @@ export class ProductRuntimeService {
       if (input.state === 'admitted' || input.state === 'submitted')
         await this.submitExisting(input);
     const runtime = this.authorize(sessionId);
-    for (const item of recoverMem0PrivateCaptureSession(sessionId)) {
-      if (item.state === 'awaiting_answer') {
-        const input = listProductInputs(sessionId).find(
-          (row) => row.id === item.input_id,
-        );
-        if (input?.state === 'completed' && productAnswerEntryId(input.id)) {
-          const answer = getMessageText(
-            `${runtime.workspace_jid}#agent:${sessionId}`,
-            productAnswerMessageId(input.id),
+    if (!retailOpsValidationDisablesPrivateMemory())
+      for (const item of recoverMem0PrivateCaptureSession(sessionId)) {
+        if (item.state === 'awaiting_answer') {
+          const input = listProductInputs(sessionId).find(
+            (row) => row.id === item.input_id,
           );
-          if (answer)
-            try {
-              finalizeMem0PrivateCapture(
-                input.id,
-                runtime.owner_user_id,
-                effectiveProductInput(input).content,
-                answer,
-              );
-            } catch {
-              logger.warn(
-                { sessionId, inputId: input.id },
-                'Optional Mem0 capture recovery deferred',
-              );
-            }
+          if (input?.state === 'completed' && productAnswerEntryId(input.id)) {
+            const answer = getMessageText(
+              `${runtime.workspace_jid}#agent:${sessionId}`,
+              productAnswerMessageId(input.id),
+            );
+            if (answer)
+              try {
+                finalizeMem0PrivateCapture(
+                  input.id,
+                  runtime.owner_user_id,
+                  effectiveProductInput(input).content,
+                  answer,
+                );
+              } catch {
+                logger.warn(
+                  { sessionId, inputId: input.id },
+                  'Optional Mem0 capture recovery deferred',
+                );
+              }
+          }
         }
+        void dispatchMem0PrivateCapture(item.input_id).catch(() =>
+          logger.warn(
+            { sessionId, inputId: item.input_id },
+            'Optional Mem0 capture dispatch paused',
+          ),
+        );
       }
-      void dispatchMem0PrivateCapture(item.input_id).catch(() =>
-        logger.warn(
-          { sessionId, inputId: item.input_id },
-          'Optional Mem0 capture dispatch paused',
-        ),
-      );
-    }
     await this.publishStatus(sessionId);
   }
   async adoptStoredMessage(sessionId: string, message: NewMessage) {
@@ -3052,13 +3090,15 @@ export class ProductRuntimeService {
     let freshlyAdmitted = false;
     const input = admitProductInput(sessionId, requestId, payload, (row) => {
       freshlyAdmitted = true;
-      try {
-        armMem0PrivateCapture(row.id, runtime.owner_user_id);
-      } catch {
-        logger.warn(
-          { sessionId, inputId: row.id },
-          'Optional Mem0 capture intent unavailable',
-        );
+      if (!retailOpsValidationDisablesPrivateMemory()) {
+        try {
+          armMem0PrivateCapture(row.id, runtime.owner_user_id);
+        } catch {
+          logger.warn(
+            { sessionId, inputId: row.id },
+            'Optional Mem0 capture intent unavailable',
+          );
+        }
       }
     });
     await this.submitExisting(input, freshlyAdmitted);

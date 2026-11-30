@@ -104,3 +104,15 @@ R10 最终工程验证：build:all、typecheck、RetailOps 包测试 202/202、�
 ## R10 清洁工作区及日常启动实测补记（2026-11-30）
 
 在独立 detached worktree /tmp/opendot-r10-clean-aedf41f（HEAD aedf41f）按 CI 顺序完成根、Web、Agent Runner、Cloud Agent 的四条 npm ci --no-audit --no-fund，均退出码 0；没有安装 RetailOps 子包 node_modules，也没有改 lockfile。随后 npm run build:all 退出码 0。使用临时 HOME/数据目录与 loopback 端口运行 npm start，GET /api/health 返回 200；停止服务后 worktree 干净。详细限制及命令见 RETAIL-04.md 的“R10 清洁工作区安装与启动兼容性复核”。
+
+
+## R11 范围与验收增补（2026-11-30）
+
+本轮继续独占 PR #102 的 src/personal-agent/product-runtime.ts；PR #98 没有修改该共享文件。新增/修改路径限于：
+
+- apps/retailops/src/agent-tools/retailops-validation-markdown-fixture.ts、apps/retailops/src/index.ts：只提供专属验证模式的确定性 SIMULATED 快照 resolver。
+- src/personal-agent/product-runtime.ts：专属模式 Mem0 recall/capture/dispatch/recovery 隔离、合成快照接入，以及按 validationScope 懒执行 Provider 固定校验以恢复普通 Group 容器兼容。
+- tests/retailops-product-tools.test.ts、tests/helpers/mem0-private-isolation-fetch-hook.mjs：通过产品 API、固定数据快照和合成 Provider 验收需求估算、临期正向结果与 Mem0 隔离；不改原断言。
+- 本回执及 RETAIL-04.md。
+
+未改数据库 Schema/migration、依赖/lockfile、共享授权框架、测试断言或真实 Provider 配置；固定公开快照只从外部批准目录读取，不复制或提交数据文件。真实模型请求仍不在本轮范围。

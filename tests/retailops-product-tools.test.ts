@@ -1,7 +1,7 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -13,7 +13,9 @@ import {
   SqliteEvidenceRepository,
   SqlitePolicyRepository,
   SqliteProductRepository,
+  SqlitePublicHistoryRepository,
 } from '../apps/retailops/dist/index.js';
+import { importPublicHistory } from '../apps/retailops/dist/application/use-cases/import-public-history.js';
 
 async function waitFor(
   check: () => Promise<boolean> | boolean,
@@ -27,7 +29,7 @@ async function waitFor(
   throw new Error('RetailOps Product Runtime assertion timed out');
 }
 
-function seedRetailOpsDatabase(file: string) {
+function seedRetailOpsDatabase(file: string, approvedSnapshotDirectory?: string) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const database = openRetailOpsDatabase(file);
   try {
@@ -76,6 +78,100 @@ function seedRetailOpsDatabase(file: string) {
     new SqliteProductRepository(database).save(product);
     new SqliteBatchRepository(database).save(batch);
     new SqlitePolicyRepository(database).save(policy);
+
+    if (approvedSnapshotDirectory) {
+      const extraction = JSON.parse(
+        fs.readFileSync(
+          path.join(approvedSnapshotDirectory, 'extraction-manifest.json'),
+          'utf8',
+        ),
+      ) as Record<string, any>;
+      const downloads = JSON.parse(
+        fs.readFileSync(
+          path.join(approvedSnapshotDirectory, 'download-manifest.json'),
+          'utf8',
+        ),
+      ) as Record<string, any>;
+      if (
+        extraction.revision !== 'c374e85975c82816c495acfa904cc55ab14a47d3' ||
+        extraction.dataset !== 'Dingdong-Inc/FreshRetailNet-50K'
+      )
+        throw new Error('Approved FreshRetailNet revision mismatch');
+      const history = new SqlitePublicHistoryRepository(database);
+      let selectedSkuId: number | undefined;
+      let trainingLastDate = '';
+      for (const split of ['train', 'eval'] as const) {
+        const coverage = extraction.coverage?.[split];
+        const download = downloads.downloads?.find(
+          (item: Record<string, any>) => item.split === split,
+        );
+        if (!coverage || !download)
+          throw new Error('Fixed FreshRetailNet split manifest unavailable');
+        const fileName =
+          split === 'train' ? 'train-store-0.jsonl' : 'eval-store-0.jsonl';
+        const snapshotJsonl = fs.readFileSync(
+          path.join(approvedSnapshotDirectory, fileName),
+        );
+        const manifest = {
+          contractVersion: '0.3.0',
+          dataset: extraction.dataset,
+          datasetRevision: extraction.revision,
+          license: extraction.license,
+          sourceSplit: split,
+          sourcePath: download.source_path,
+          sourceBytes: download.local_parquet_bytes,
+          sourceLfsObjectSha256: download.lfs_oid_sha256,
+          sourceResponseBodySha256: download.http_response_body_sha256,
+          sourceLocalFileSha256: download.local_parquet_sha256,
+          rowCount: coverage.row_count,
+          selectedStoreId: coverage.store_id,
+          selectedSkuCount: coverage.sku_count,
+          firstDate: coverage.first_date,
+          lastDate: coverage.last_date,
+          snapshotJsonlSha256: createHash('sha256')
+            .update(snapshotJsonl)
+            .digest('hex'),
+        };
+        const imported = importPublicHistory({ manifest, snapshotJsonl }, history);
+        if (imported.status !== 'IMPORTED')
+          throw new Error(
+            'Approved FreshRetailNet import rejected: ' +
+              JSON.stringify(imported.issues),
+          );
+        if (split === 'train') {
+          const first = JSON.parse(
+            snapshotJsonl.toString('utf8').split('\n', 1)[0]!,
+          ) as { product_id: number };
+          selectedSkuId = first.product_id;
+          trainingLastDate = coverage.last_date;
+        }
+      }
+      if (selectedSkuId === undefined || !trainingLastDate)
+        throw new Error('Fixed FreshRetailNet training selection unavailable');
+      const sourceEnd = trainingLastDate;
+      const sourceStart = new Date(
+        Date.parse(sourceEnd + 'T00:00:00.000Z') - 3 * 86_400_000,
+      )
+        .toISOString()
+        .slice(0, 10);
+      const tomorrow = new Date(
+        Date.parse(new Date().toISOString().slice(0, 10) + 'T00:00:00.000Z') +
+          86_400_000,
+      )
+        .toISOString()
+        .slice(0, 10);
+      const dayAfter = new Date(
+        Date.parse(tomorrow + 'T00:00:00.000Z') + 86_400_000,
+      )
+        .toISOString()
+        .slice(0, 10);
+      return {
+        storeId: 0,
+        skuId: selectedSkuId,
+        sourceWindow: { start: sourceStart, end: sourceEnd },
+        targetWindow: { start: tomorrow, end: dayAfter },
+      };
+    }
   } finally {
     database.close();
     fs.chmodSync(file, 0o600);
@@ -87,7 +183,12 @@ test('Product Runtime exposes only authorized RetailOps reads and persists the t
   const repository = process.cwd();
   const providerRequests: Record<string, any>[] = [];
   const observedToolResults: string[] = [];
-  const runtimeEnv: Record<string, string> = {};
+  const runtimeEnv: Record<string, string> = {
+    MINICLAW_MEM0_TEST_AUDIT_PATH: path.join(root, 'mem0-isolation-audit.jsonl'),
+  };
+  let approvedHistory:
+    | ReturnType<typeof seedRetailOpsDatabase>
+    | undefined;
   let webPort = 0;
   let origin = '';
   let child: ChildProcess | undefined;
@@ -133,11 +234,17 @@ test('Product Runtime exposes only authorized RetailOps reads and persists the t
       {
         name: 'retailops_estimate_demand',
         args: {
-          storeId: 7,
-          skuId: 42,
+          storeId: approvedHistory?.storeId ?? 7,
+          skuId: approvedHistory?.skuId ?? 42,
           method: 'HISTORICAL_MEAN',
-          sourceWindow: { start: '2026-11-26', end: '2026-11-29' },
-          targetWindow: { start: '2026-12-01', end: '2026-12-02' },
+          sourceWindow: approvedHistory?.sourceWindow ?? {
+            start: '2026-11-26',
+            end: '2026-11-29',
+          },
+          targetWindow: approvedHistory?.targetWindow ?? {
+            start: '2026-12-01',
+            end: '2026-12-02',
+          },
         },
       },
       {
@@ -222,6 +329,8 @@ test('Product Runtime exposes only authorized RetailOps reads and persists the t
       [
         '--import',
         path.join(repository, 'tests/helpers/announce-listening.mjs'),
+        '--import',
+        path.join(repository, 'tests/helpers/mem0-private-isolation-fetch-hook.mjs'),
         path.join(repository, 'dist/index.js'),
       ],
       {
@@ -302,7 +411,10 @@ test('Product Runtime exposes only authorized RetailOps reads and persists the t
       path.join(root, 'container'),
       'dir',
     );
-    seedRetailOpsDatabase(path.join(root, 'data/retailops/retailops.sqlite'));
+    approvedHistory = seedRetailOpsDatabase(
+      path.join(root, 'data/retailops/retailops.sqlite'),
+      process.env.RETAILOPS_APPROVED_SNAPSHOT_DIR,
+    );
 
     await start();
     const setup = await request('/api/auth/setup', 'POST', {
@@ -311,6 +423,27 @@ test('Product Runtime exposes only authorized RetailOps reads and persists the t
     });
     expect(setup.status).toBe(201);
     cookie = setup.response.headers.get('set-cookie')!.split(';')[0];
+    const mem0Credential = await request(
+      '/api/mem0-private/credential',
+      'PUT',
+      { apiKey: 'synthetic-mem0-isolation-test-only' },
+    );
+    expect(mem0Credential.status).toBe(200);
+    const mem0Settings = await request('/api/mem0-private');
+    expect(mem0Settings.status).toBe(200);
+    const mem0Dots = (mem0Settings.body.dots ?? []) as {
+      id: string;
+      policy?: unknown;
+    }[];
+    expect(mem0Dots.length).toBeGreaterThan(0);
+    for (const dot of mem0Dots) {
+      const policy = await request(
+        '/api/mem0-private/dots/' + encodeURIComponent(dot.id),
+        'PUT',
+        { enabled: true, recallEnabled: true, captureEnabled: true },
+      );
+      expect(policy.status).toBe(200);
+    }
     const configured = await request('/api/config/claude/providers', 'POST', {
       name: 'Synthetic RetailOps Product Provider',
       type: 'third_party',
@@ -323,10 +456,12 @@ test('Product Runtime exposes only authorized RetailOps reads and persists the t
     const providerId = configured.body.id as string;
     expect(providerId).toBeTruthy();
     runtimeEnv.MINICLAW_RETAILOPS_VALIDATION_MODE = 'true';
-    runtimeEnv.MINICLAW_RETAILOPS_READ_STORE_IDS = '7';
+    runtimeEnv.MINICLAW_RETAILOPS_READ_STORE_IDS = String(
+      approvedHistory?.storeId ?? 7,
+    );
     runtimeEnv.MINICLAW_RETAILOPS_VALIDATION_SCOPE = JSON.stringify({
-      storeId: 7,
-      skuId: 42,
+      storeId: approvedHistory?.storeId ?? 7,
+      skuId: approvedHistory?.skuId ?? 42,
       productId: 'product-retailops-runtime-fixture',
       batchId: 'batch-retailops-runtime-fixture',
       policyId: 'policy-retailops-runtime-fixture',
@@ -388,8 +523,37 @@ test('Product Runtime exposes only authorized RetailOps reads and persists the t
     expect(observedToolResults[1]).toMatch(/invalid|literal|schema|tool/iu);
     expect(observedToolResults[2]).toContain('FOUND');
     expect(observedToolResults[2]).toContain('batch-retailops-runtime-fixture');
-    expect(observedToolResults[3]).toContain('DATA_SOURCE_UNAVAILABLE');
-    expect(observedToolResults[4]).toContain('DATA_SOURCE_UNAVAILABLE');
+    if (approvedHistory) {
+      const demandResult = JSON.parse(observedToolResults[3]!) as Record<
+        string,
+        any
+      >;
+      expect(demandResult.status).toBe('COMPLETED');
+      expect(demandResult.estimate.status).toBe('ESTIMATED');
+      expect(demandResult.estimate.value).toEqual(expect.any(Number));
+      expect(demandResult.estimate.inputRowCount).toBe(4);
+      expect(demandResult.estimate.sourceCoverage).toMatchObject({
+        declaredDateCount: 4,
+        observedDateCount: 4,
+        coverageRate: 1,
+        missingDates: [],
+      });
+      expect(demandResult.provenance.manifest.datasetRevision).toBe(
+        'c374e85975c82816c495acfa904cc55ab14a47d3',
+      );
+    } else {
+      expect(observedToolResults[3]).toContain('DATA_SOURCE_UNAVAILABLE');
+    }
+    const markdownResult = JSON.parse(observedToolResults[4]!) as Record<
+      string,
+      any
+    >;
+    expect(markdownResult.status).toBe('PROPOSAL');
+    expect(markdownResult.dataClassification).toBe('SIMULATED');
+    expect(markdownResult.sourceKinds).toEqual(['SIMULATED']);
+    expect(markdownResult.result.status).toBe('CALCULATED');
+    expect(markdownResult.businessApproval).toBe('REQUIRED');
+    expect(markdownResult.executionAuthority).toBe('NONE');
     expect(observedToolResults[5]).toMatch(/unknown|not found|tool/iu);
     expect(observedToolResults[6]).toMatch(/unknown|not found|tool/iu);
     expect(observedToolResults.join('\n')).not.toContain('FIXTURE_SECRET');
@@ -408,9 +572,106 @@ test('Product Runtime exposes only authorized RetailOps reads and persists the t
         persistedTrace.includes('product-retailops-runtime-fixture') &&
           persistedTrace.includes('SIMULATED'),
       ).toBe(true);
+      expect(persistedTrace).toContain('RETAILOPS_PRODUCT_TOOL_TRACE_COMPLETE');
+      if (approvedHistory) expect(persistedTrace).toContain('ESTIMATED');
+      expect(persistedTrace).not.toContain(
+        'MEM0_PRIVATE_SENTINEL_must_not_enter_retailops_validation',
+      );
     } finally {
       database.close();
     }
+    const hostDatabase = new DatabaseSync(
+      path.join(root, 'data/db/messages.db'),
+      { readOnly: true },
+    );
+    try {
+      expect(
+        hostDatabase
+          .prepare('SELECT COUNT(*) AS count FROM mem0_private_recall_snapshots')
+          .get(),
+      ).toEqual({ count: 0 });
+      expect(
+        hostDatabase
+          .prepare('SELECT COUNT(*) AS count FROM mem0_private_capture_intents')
+          .get(),
+      ).toEqual({ count: 0 });
+    } finally {
+      hostDatabase.close();
+    }
+    expect(fs.existsSync(path.join(root, 'mem0-isolation-audit.jsonl'))).toBe(
+      false,
+    );
+    expect(JSON.stringify(providerRequests)).not.toContain(
+      'MEM0_PRIVATE_SENTINEL_must_not_enter_retailops_validation',
+    );
+
+    // A synthetic stranded capture proves startup/reconcile recovery does not
+    // inspect or dispatch validation-session memory work.
+    const recoveryProbe = new DatabaseSync(
+      path.join(root, 'data/db/messages.db'),
+    );
+    let captureProbeId = '';
+    try {
+      const source = recoveryProbe
+        .prepare(
+          'SELECT i.id,i.payload_digest,r.owner_user_id,b.agent_profile_id AS profile_id ' +
+            'FROM product_session_inputs i ' +
+            'JOIN product_session_runtimes r ON r.session_id=i.session_id ' +
+            'JOIN workspace_agent_profiles b ON b.group_folder=r.group_folder ' +
+            'WHERE i.session_id=? AND i.state=\'completed\' ORDER BY i.created_at LIMIT 1',
+        )
+        .get(sessionId) as
+        | {
+            id: string;
+            payload_digest: string;
+            owner_user_id: string;
+            profile_id: string;
+          }
+        | undefined;
+      expect(source).toBeTruthy();
+      captureProbeId = source!.id;
+      recoveryProbe
+        .prepare(
+          'INSERT INTO mem0_private_capture_intents ' +
+            '(input_id,owner_user_id,profile_id,scope_json,credential_version,' +
+            'policy_version,payload_digest,state,ciphertext,attempts,created_at) ' +
+            'VALUES(?,?,?,?,?,?,?,\'dispatching\',?,1,?)',
+        )
+        .run(
+          source!.id,
+          source!.owner_user_id,
+          source!.profile_id,
+          '{}',
+          1,
+          1,
+          source!.payload_digest,
+          'synthetic-recovery-probe-ciphertext',
+          new Date().toISOString(),
+        );
+    } finally {
+      recoveryProbe.close();
+    }
+    await stop();
+    await start();
+    await request(runtimeUrl);
+    const recoveredDb = new DatabaseSync(
+      path.join(root, 'data/db/messages.db'),
+      { readOnly: true },
+    );
+    try {
+      expect(
+        recoveredDb
+          .prepare(
+            'SELECT state FROM mem0_private_capture_intents WHERE input_id=?',
+          )
+          .get(captureProbeId),
+      ).toEqual({ state: 'dispatching' });
+    } finally {
+      recoveredDb.close();
+    }
+    expect(fs.existsSync(path.join(root, 'mem0-isolation-audit.jsonl'))).toBe(
+      false,
+    );
 
     const callsBeforeMissingStoreConfig = providerRequests.length;
     await stop();

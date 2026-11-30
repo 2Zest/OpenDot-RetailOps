@@ -93,3 +93,59 @@
 - npm run typecheck：退出码 0。
 - 9 个定向测试文件：35/35 通过，退出码 0。涵盖 RetailOps 授权/产品入口、Durable 预算/策略/运行时/同步中断恢复、Anthropic usage 诊断、模型计量及产品 Runtime HTTP 恢复。测试 Provider 为合成实现。
 - 组合验证没有触发真实模型或更改正式 PR；由于共享文件存在冲突，本结果只说明所记录临时组合可编译并通过定向测试，正式合并顺序仍应先合入 #102，再由 #98 同步新基线并复跑。
+
+
+## R11 增量：Mem0 隔离、固定快照产品验证与 Group 超时修正（2026-11-30）
+
+本轮从 PR #102 HEAD dff978ba33c072c09e10fcb4a2c9fca1e5eff885 继续；Issue #25 仍为 OPEN / IN_PROGRESS，验收仍为 PARTIAL。没有真实模型调用，也没有关闭 Issue。
+
+### 专属验证 Session 的 Mem0 隔离
+
+MINICLAW_RETAILOPS_VALIDATION_MODE=true 时，Product Runtime 不调用 Mem0 私有 recall/capture 路径：
+
+- generation hook 不读取 frozen Mem0 context，也不把 recall 附加到模型消息；
+- submit / adoptStoredMessage 不创建 capture intent；
+- submitExisting 不冻结或等待私有 recall；
+- 终态处理不 finalize / dispatch capture；
+- reconcile/recovery 不读取、补齐或派发 capture intent；
+- 精确 RetailOps 工具目录不包含 personal memory 工具。
+
+产品入口回归通过临时 Mem0 HTTP 拦截器提供合成 sentinel，且在 Recall/Capture policy 均开启的配置下运行。观察结果：Mem0 端点调用 0 次；messages.db 中 recall snapshot 与 capture intent 均为 0；Provider 请求、Durable Trace 均无 sentinel，未创建测试审计文件。随后向隔离数据库植入一个合成 dispatching capture 状态并重启专属实例；reconcile 将其保持原状态，未访问 Mem0，也未将其派发。该恢复探针只在临时测试数据库，未接触原用户数据或长期服务。
+
+### 固定 FreshRetailNet 需求估算产品入口
+
+设置 RETAILOPS_APPROVED_SNAPSHOT_DIR 指向已批准的只读快照目录；测试通过现有 importPublicHistory 正式用例，将固定 train/eval 文件导入独立临时 RetailOps SQLite，再从实际 Product Runtime 工具入口调用，不把数据快照提交进仓库：
+
+- 数据源 Dingdong-Inc/FreshRetailNet-50K，revision c374e85975c82816c495acfa904cc55ab14a47d3，store 0。
+- train：6,660 行、74 SKU、2024-03-28 至 2024-06-25，JSONL SHA-256 4b1f0c5922d54b991eca9cef3b7a5cb98f1878097cd320fbe6f2af44b6a5e005。
+- eval：518 行，JSONL SHA-256 0934c95835208fdd32938ba3e4b69b7c4389d6eca5f4560e0b648866c3bb47d2。
+- 产品工具选中 SKU 4；来源窗口 2024-06-22 至 2024-06-25，目标窗口为隔离测试日期之后两天。结果 ESTIMATED，4/4 日期有效、覆盖率 1、无缺失日期，输出估计值为数值；快照 revision 随来源证据返回。原始字段是供应方归一化销售额，不能解释为实体件数，也不是在线商店实况。
+- Provider 由测试驱动给出调用序列；证据证明产品 Runtime 数据读取及结果回流，不证明模型自主调用。
+
+### 临期方案产品入口正向场景
+
+为固定 fixture 引入只在专属验证模式使用的宿主快照 resolver。模型只能传 batch/policy 身份；resolver 从隔离 RetailOps Repository 读取并核对注册实体/版本，再由固定 helper 构造不可由模型参数修改的合成快照：模拟基价 CNY 7.00、单位成本 CNY 5.00、可售库存 6、候选折扣 CNY 0.50、政策最低价 CNY 6.00、最低单位贡献 CNY 1.00，所有来源分类均为 SIMULATED。Product Runtime 实际返回 PROPOSAL / CALCULATED；业务审批 REQUIRED、执行权 NONE。不是实际商店价格或成本，不新增领域表、数据库迁移，也不产生价格写入。
+
+### group-discussion-http 超时的重复对照与修复
+
+使用同一 WSL2 Ubuntu、Node/npm、依赖、构建方式和精确用例 tests/group-discussion-http.test.ts -t "a Group discussion runs on the default container Workspace without Host authority" 对照：
+
+- 固定基线 e31ace16f0aa521e3230c504a04f52d3fb9860d4：重复 2 次，均 PASS，1 项通过、11 项跳过。
+- 修订前 PR #102 HEAD dff978ba33c072c09e10fcb4a2c9fca1e5eff885：重复失败；隔离初始提交复现相同错误。失败时 model_attempts=0 且无 Provider 请求。
+- 临时日志定位到新增 Provider 固定校验的参数求值：即使验证模式关闭，JavaScript 仍会先执行 productModelConfiguration；它没有 Group 的 container workspace 授权参数，故抛出 Durable currently requires an authorized Host workspace，随后被 Group 调度器归一为 GROUP_DISCUSSION_EXECUTION_INTERRUPTED。
+- 修复为仅当可信 validationScope 存在时执行 Provider 固定校验和构造配置；普通 Group 路径完全不触及验证专用配置。没有修改测试或断言。修复后当前分支同一用例重复 2 次 PASS，均为 1 项通过、11 项跳过，单项约 2.1 秒。
+
+该问题是 #102 当前分支引入的代码回归，不是基线故障或随机超时。
+
+### R11 验证结果与结论
+
+- npm run typecheck：退出码 0。
+- npm --prefix apps/retailops test：20 文件 / 202 项通过，退出码 0。
+- RETAILOPS_APPROVED_SNAPSHOT_DIR=<固定快照目录> npm test -- --run tests/retailops-tool-authorization.test.ts tests/retailops-product-tools.test.ts：2 文件 / 3 项通过，退出码 0，包含 FreshRetailNet 及 SIMULATED 临期 Product Runtime 正向验证与 Mem0 隔离检查。
+- 上述 Group Discussion 专用回归修复后重复 2 次通过；基线重复 2 次通过。
+- 本轮未将 R10 全量根测试历史结果改写成全量 PASS；真实模型自主调用、多工具 Trace 和真实零售数据仍未验证。
+
+建议主控可审查并阶段性合并 #102 的代码，保留 Issue #25 OPEN / IN_PROGRESS 与 PARTIAL，继续将真实模型自主调用作为必需节点；不得据此解锁 #27。
+
+
+补充构建记录：修复 Group 配置求值后，npm run build 退出码 0。该结果与上述 typecheck、202 项包级测试、3 项产品授权/入口测试和 Group 同用例重复通过共同构成本轮回归证据；根全量 npm test 本轮未重跑。
