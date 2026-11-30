@@ -55,3 +55,16 @@
 - 管理员初始化已完成。通过该隔离实例的已登录 Chrome 设置页核验唯一 Provider：Base URL https://api.deepseek.com/anthropic，Model ID deepseek-flash；未读取或记录 API Key。
 - 原 N0 记录“初始化 false / Provider 未完成”保留为历史快照；本节记录其后的设置完成状态。
 - Provider 配置完成后尚未创建零售专属预算账本，也未提交消息或发起模型调用。#25 获批预算仍为 12 次、输入估算 20,000、输出 4,000、每请求上限 256、零自动重试；实际经营分析须在 #98 正式基线组合及账本门禁核实后再执行。
+
+
+## R13 安全模式启动及正式入口阻塞（2026-11-30）
+
+- 使用用户已配置的独立 Provider；UI 回读 Base URL 为 https://api.deepseek.com/anthropic、模型 deepseek-flash。没有读取、输出或复制密钥。
+- 隔离 Node 服务只监听 127.0.0.1:39481，health 返回 HTTP 200。服务进程启动时显式固定 RetailOps validation mode、店铺 0、SKU 4、商品/批次/政策 fixture ID 与 revision，以及固定 Provider ID/API/model/base URL。MINICLAW_RETAILOPS_READ_STORE_IDS=0、MINICLAW_DURABLE_RUNTIME=true。进程环境不含密钥。
+- Runtime 源码检查确认 validation mode 下仅允许四个工具：retailops_get_product、retailops_get_batch、retailops_estimate_demand、retailops_measure_markdown；每次执行仍检查 admin、store allowlist、fixture ID 和 scope 未变化，并禁用私有 Mem0 capture/recall。预算命名空间为 retail-04，策略上限 12 请求、输入 20,000、输出 4,000、单次最多 256、零自动重试。
+- 在设置页将持久会话模型输出上限设为并回读确认 256。零售 fixture 数据库 SHA-256 运行前为 a7d16c1e336e5f51ea490e9c704170fecfad6528ce984bd2dbdb0094d16383c3。
+- 开始前 Product Runtime 输入数和 runtime 数均为 0；累计预算账本不存在。此次未发送模型请求；retail-04 账本仍未创建，获批额度未消耗。
+- 正式 UI 路径阻塞：隔离模式要求创建请求显式选择 node-durable。源码证据为 src/personal-agent/product-model.ts 的 selectNewProductRuntime：RetailOps validation mode 下 requested 不是 node-durable 即拒绝；src/routes/agents.ts 的 POST /:jid/sessions 支持 runtime 字段；但 web/src/components/chat/ChatView.tsx 的普通“新建会话”调用 createConversation(groupJid, '', undefined, runtime)，且 runtime 仅在云端按钮路径提供，普通按钮传 undefined。实际 UI 在 /chat/main 创建会话后返回错误 toast；数据库仍为 0 个 Product Session/Runtime、0 个 Product Input，故没有工具注册或模型执行验收。
+- /chat/main 的既有 Miniclaw 会话不是目标 Product Runtime，界面显示执行进程异常退出；未向该 Host Runner 提交任务，也未将它当作 Product Runtime 成功。
+- 最小解决建议：在隔离验证 UI 的会话创建操作显式传入既有 API 已支持的 node-durable runtime（普通工作区默认仍不变），并补 UI/路由回归；此项需主控批准为本任务的代码范围，当前未修改任何源码。备选使用 Bot Group Handoff 会改变 #25 的验收入口与调用拓扑，也需主控确认，不能冒充原直接 Product Runtime 会话。
+- 本节真实工具调用、Native Trace、模型用量均为 NOT_RUN；#25 保持 OPEN / IN_PROGRESS，预算仍为 0 次已用。后续须在批准并解决入口后，仅做一次已授权多工具分析任务。
