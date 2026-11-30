@@ -48,3 +48,10 @@
 | 隔离服务 GET /api/auth/status                                                                      | 尚未初始化；当前值 initialized=false            |
 
 截至本回执更新时，管理员与 Provider 尚未完成隔离配置；无 Provider ID、无专属预算账本、无模型请求、无真实工具调用或 Native Trace。真实验收状态为 BLOCKED（等待隔离 UI 初始化及 Provider 保存），不是模型失败，也没有消耗获批的 #25 预算。
+
+
+## Provider 设置回读（2026-11-30）
+
+- 管理员初始化已完成。通过该隔离实例的已登录 Chrome 设置页核验唯一 Provider：Base URL https://api.deepseek.com/anthropic，Model ID deepseek-flash；未读取或记录 API Key。
+- 原 N0 记录“初始化 false / Provider 未完成”保留为历史快照；本节记录其后的设置完成状态。
+- Provider 配置完成后尚未创建零售专属预算账本，也未提交消息或发起模型调用。#25 获批预算仍为 12 次、输入估算 20,000、输出 4,000、每请求上限 256、零自动重试；实际经营分析须在 #98 正式基线组合及账本门禁核实后再执行。
