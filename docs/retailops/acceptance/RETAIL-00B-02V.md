@@ -360,3 +360,12 @@ npm fixture suite 退出码 0 只证明锁定 SDK adapter 的模拟路径正常�
 - 历史 R8 第二次请求根因细分：UNKNOWN / 无法恢复；现有 R8 账本未保存足以区分 Provider 错误与传输中断的证据。
 - 新真实模型请求、真实 Node Durable 同一 Task 恢复：NOT RUN / BLOCKED。没有重试真实请求，也未创建新实例或清空账本。
 - Issue #16 继续 OPEN / BLOCKED；本增量不标 DONE，也不解锁 #18。
+
+
+## R10 计量兼容性审查（2026-11-30）
+
+本轮未改动 metered-model-api、Durable 账本或 checkpoint。基于 PR #98 HEAD 52ceaeab0e97adba3890fdc26272b65027c43ce5，执行 3 个相关测试文件，14/14 通过；其中锁定 Pi Anthropic SSE 测试覆盖 message_start 的输入/缓存 Token、message_delta 的输出 Token、HTTP/SSE 错误、截断流、缺失/非法 usage。此前 R9 的 36/36 诊断与预算测试结果及历史 uncertain 账本保持不变。
+
+额外以临时 loopback 合成 SSE 探针验证共享计量包装器在无 Durable 预算 admission 下的兼容性：完整 message_start/message_delta usage 返回 stop，Token 为 input=10、cacheRead=2、cacheWrite=1、output=4；当 message_delta 缺失 output_tokens 时，即使响应正文已有文本，包装器仍返回 error / MODEL_USAGE_MISSING。两次都未访问真实 Provider。由此确认 usage 完整的普通 Anthropic 调用可工作；缺失 usage 的拒绝策略目前作用于所有使用该共享 Anthropic 计量包装器的 Product Runtime，不只 readonly_fixture Durable 验证模式。该 fail-closed 行为不应被解读为 Durable 专属约束；普通 Provider 可能省略 usage 时，调用兼容性尚未验证且会被拒绝。
+
+此次保留 fail-closed，不放宽 usage 校验、不删除 uncertain 记录，也不修改 Runtime。R8 历史 UNKNOWN usage/费用完整保留；没有创建实例或新增真实模型请求。要将 usage 缺失策略限制到 Durable 验证范围，须另行审查后实施有作用域的兼容性修订。真实 Durable 同一 Task 成功恢复仍 BLOCKED，Issue #16 保持 OPEN / BLOCKED，不解锁 #18。
