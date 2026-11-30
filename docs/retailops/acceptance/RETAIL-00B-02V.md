@@ -413,3 +413,36 @@ Durable Validation ledger 对 usageEvidence=invalid 不再同时归类为 usage_
 - npm test -- --run tests/metered-model-api-anthropic-diagnostics.test.ts tests/durable-validation-budget.test.ts tests/product-model-metering.test.ts tests/host-observability.test.ts：4 文件 / 39 项通过，退出码 0。
 - npm run docs:check：295 篇 Markdown 通过；git diff --check：退出码 0。
 - 测试 Provider 均为本地合成 SSE；没有产生新的真实模型请求、费用、实例或预算账本。历史 R8 uncertain 与 UNKNOWN 费用未更动。
+
+
+## R12：与 RETAIL-04 阶段基线组合及全量回归（2026-11-30）
+
+### 集成及预算边界
+
+- #102 的 HEAD 1708df8179cdfd73eb6c3084e7067053dc39608c 已合并；实际集成基线为 8ab2ef6bd6aeff1d6b411a980fba78617960ddfa。本分支从该基线同步后，处理了 product-runtime.ts 与 product-model.ts 的共享文件冲突，保留双方能力；未修改 PR #102 已合并内容。
+- MINICLAW_DURABLE_VALIDATION_MODE=readonly_fixture 与 MINICLAW_RETAILOPS_VALIDATION_MODE=true 互斥；模式选择、模型配置与 Runtime 打开阶段均拒绝同时启用。Node Durable 仍只提供其只读 fixture 工具；RetailOps 模式只提供四个 RetailOps 读取工具，禁用 MCP 和 Mem0 recall/capture/recovery。Provider ID、API、Base URL、Model ID 与专属 scope/store allowlist 均受宿主配置固定，并进入 Session 配置身份校验。
+- RetailOps 模式复用 durable-validation-budget.ts 的既有预约、派发、结算和 fail-closed 逻辑，新增固定白名单命名空间 retail-04。Node Durable 原 00b-02v 文件位置及历史 uncertain 记录保持不变；两个 namespace 使用相同账本格式与限额，但各自累计、互不读取。RetailOps 账本路径为实例 DATA_DIR/db/retailops/retail-04/model-budgets/instance.json。
+- 两种专属模式都采用现有本地预算限制：累计最多 12 个请求、20,000 输入 Token 估算、4,000 输出 Token，单次输出预约不超过 256 Token；该机制是本地保护，不是 Provider 强制配额或费用保证。没有删除、重置或改写 #16 uncertain 账本。
+- productModelConfiguration 将 RetailOps 验证模式的模型单次输出上限固定到既有 256 Token 预约上限。固定合成 Provider 的产品入口用例完成 8 次请求，零售专属账本记录 8 条且均为 confirmed、Model ID 一致。此为合成 Provider，不是 DeepSeek 真实模型验收。
+- 普通无严格预算的 Anthropic 调用在 usage 缺失或非法时仍可完成；计量观察结果分别标记 missing / invalid 并省略 usage 数字，不把未知用量解释成 0。带严格预算的专属调用继续 fail-closed。
+
+### 验证结果
+
+- npm run typecheck：退出码 0。
+- npm test -- --run tests/metered-model-api-anthropic-diagnostics.test.ts tests/durable-validation-budget.test.ts tests/product-model-metering.test.ts tests/host-observability.test.ts tests/retailops-tool-authorization.test.ts tests/retailops-product-tools.test.ts：6 文件、43/43 通过，退出码 0；包含产品入口 8 次合成 Provider 请求及零售预算账本断言。
+- npm --prefix apps/retailops test：20 文件、202/202 通过，退出码 0。
+- npm test -- --run：退出码 1；575 文件中 554 通过、8 失败、13 skipped；3984 项中 3936 通过、4 失败、44 skipped。失败文件：
+  - Hono 导入/路由初始化：cloud-goal-admission.test.ts、routes-personal-goals.test.ts、device-nodes.test.ts、github-goals.test.ts、routes-team-overview.test.ts；均为 src/web.ts 挂载路由时 Cannot read properties of undefined (reading 'routes')，测试未收集。
+  - brand-assets.test.ts：PNG 与 ICNS 像素摘要不匹配，预期前缀 ec44b2da…，实际 45974f2f…。
+  - browser-target-policy.test.ts：跨进程锁用例在 150 ms 观察期内意外调用 backend observe，存在时序失败。
+  - pocket-features.test.ts：通知文案实际为“有新的会话结果，打开查看。”，断言预期“有新的会话结果，打开 Miniclaw 查看。”。
+- 为逐项确认失败是否由组合分支引入，使用 detached worktree /home/szz_user/projects/OpenDot-RetailOps-R12-baseline，基线为已合并 #102 的 8ab2ef6bd6aeff1d6b411a980fba78617960ddfa，执行相同 8 文件命令，退出码 1：8 文件失败（5 个 Hono 导入套件及上述 3 个文件），4 项失败、5 项通过。Hono 错误、PNG/ICNS 摘要、browser observe 断言均与组合分支相同。
+- 进一步在基线与组合分支分别运行 node --experimental-vm-modules --test tests/pocket-features.node.mjs，两边均退出码 1、40 通过 / 1 失败；失败断言的实际/预期通知文案完全一致。故当前 8 个失败文件均已在合并后的 #102 基线复现，未见由本次 #98 组合修订新增的失败签名；全量测试仍记录为失败，不宣称通过。
+- 基线 worktree 的 npm ci 退出码 0。全量组合测试日志：/tmp/opendot-r12-pr98-full-current-20261130-131013.log；基线 8 文件复测日志：/tmp/opendot-r12-pr98-baseline-failures-8ab2ef6.log。
+
+### 当前结论与未验证项
+
+- 代码组合、专属预算隔离、固定 Provider 身份、模式互斥、Mem0 隔离、普通 usage 兼容及 RetailOps 产品入口合成调用：工程回归 PASS。
+- 全量根测试：退出码 1；8 个失败文件已在集成基线复现，历史失败保留。
+- 没有发起新的真实模型请求。#25 的真实零售多工具调用和 #16 的真实 Durable 同一 Task 恢复均未验证；#16 历史 uncertain / UNKNOWN 费用继续保留。
+- #16 继续 OPEN / BLOCKED；#25 继续 OPEN / IN_PROGRESS。没有关闭 Issue、解锁 #18/#27 或更改 DAG。

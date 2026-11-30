@@ -15,6 +15,7 @@ import type {
 } from './metered-model-api.js';
 
 type CallState = 'reserved' | 'dispatched' | 'confirmed' | 'uncertain';
+export type DurableValidationBudgetNamespace = '00b-02v' | 'retail-04';
 type Usage = {
   input: number;
   output: number;
@@ -64,6 +65,10 @@ const DIAGNOSTIC_CODES: readonly ModelRequestDiagnosticCode[] = [
   'settlement_failure',
 ];
 const MAX_DIAGNOSTICS = 128;
+const BUDGET_NAMESPACES: readonly DurableValidationBudgetNamespace[] = [
+  '00b-02v',
+  'retail-04',
+];
 
 class BudgetDiagnosticError extends Error {
   constructor(
@@ -113,8 +118,11 @@ function createDirectory(directory: string): void {
   }
 }
 
-function ledgerPaths(storeDir: string) {
-  const root = path.resolve(storeDir, 'retailops', '00b-02v');
+function ledgerPaths(
+  storeDir: string,
+  namespace: DurableValidationBudgetNamespace,
+) {
+  const root = path.resolve(storeDir, 'retailops', namespace);
   const directories = [
     path.dirname(root),
     root,
@@ -270,8 +278,14 @@ function withLedger<T>(
   storeDir: string,
   configFingerprint: string,
   operation: (ledger: Ledger, save: () => void) => T,
+  namespace: DurableValidationBudgetNamespace = '00b-02v',
 ): T {
-  const paths = ledgerPaths(storeDir);
+  if (!BUDGET_NAMESPACES.includes(namespace))
+    throw diagnosticError(
+      'Durable validation budget namespace rejected',
+      'ledger_integrity_failure',
+    );
+  const paths = ledgerPaths(storeDir, namespace);
   let lockFd: number;
   try {
     lockFd = fs.openSync(paths.lock, 'wx', 0o600);
@@ -344,7 +358,14 @@ export function reserveDurableValidationModelRequest(input: {
   configFingerprint: string;
   modelId: string;
   request: ModelRequestInfo;
+  ledgerNamespace?: DurableValidationBudgetNamespace;
 }): ModelRequestAdmission {
+  const ledgerNamespace = input.ledgerNamespace ?? '00b-02v';
+  if (!BUDGET_NAMESPACES.includes(ledgerNamespace))
+    throw diagnosticError(
+      'Durable validation budget namespace rejected',
+      'ledger_integrity_failure',
+    );
   if (!FINGERPRINT.test(input.configFingerprint))
     throw new Error('Durable validation model identity rejected');
   if (!SESSION_ID.test(input.sessionId))
@@ -405,7 +426,7 @@ export function reserveDurableValidationModelRequest(input: {
       reservedOutputTokens,
     });
     save();
-  });
+  }, ledgerNamespace);
 
   return {
     dispatch() {
@@ -415,7 +436,7 @@ export function reserveDurableValidationModelRequest(input: {
           throw new Error('DURABLE_VALIDATION_RESERVATION_UNCERTAIN');
         call.state = 'dispatched';
         save();
-      });
+      }, ledgerNamespace);
     },
     settle(result: ModelRequestResult) {
       withLedger(input.storeDir, input.configFingerprint, (ledger, save) => {
@@ -488,7 +509,7 @@ export function reserveDurableValidationModelRequest(input: {
             'DURABLE_VALIDATION_USAGE_UNCERTAIN',
             codes.values().next().value ?? 'settlement_failure',
           );
-      });
+      }, ledgerNamespace);
     },
   };
 }
@@ -496,8 +517,12 @@ export function reserveDurableValidationModelRequest(input: {
 export function readDurableValidationBudget(input: {
   storeDir: string;
   configFingerprint: string;
+  ledgerNamespace?: DurableValidationBudgetNamespace;
 }) {
-  return withLedger(input.storeDir, input.configFingerprint, (ledger) =>
-    structuredClone(ledger),
+  return withLedger(
+    input.storeDir,
+    input.configFingerprint,
+    (ledger) => structuredClone(ledger),
+    input.ledgerNamespace,
   );
 }

@@ -88,6 +88,69 @@ describe('Node Durable validation model budget ledger', () => {
     expect(reserve(storeDir)).toBeDefined();
   });
 
+  it('keeps RetailOps and Node Durable validation budgets in independent ledgers', () => {
+    const { storeDir } = makeStore();
+    const durable = reserve(storeDir);
+    durable.dispatch();
+    durable.settle({ kind: 'done', usage: usage(120, 20) });
+
+    const retail = reserveDurableValidationModelRequest({
+      storeDir,
+      sessionId,
+      configFingerprint,
+      modelId: 'retail-fixture-model',
+      request: request(),
+      ledgerNamespace: 'retail-04',
+    });
+    retail.dispatch();
+    retail.settle({ kind: 'done', usage: usage(130, 25) });
+
+    expect(
+      readDurableValidationBudget({ storeDir, configFingerprint }).calls,
+    ).toMatchObject([
+      {
+        state: 'confirmed',
+        modelId: 'fixture-model',
+        usage: { input: 120, output: 20 },
+      },
+    ]);
+    expect(
+      readDurableValidationBudget({
+        storeDir,
+        configFingerprint,
+        ledgerNamespace: 'retail-04',
+      }).calls,
+    ).toMatchObject([
+      {
+        state: 'confirmed',
+        modelId: 'retail-fixture-model',
+        usage: { input: 130, output: 25 },
+      },
+    ]);
+    expect(
+      fs.existsSync(
+        path.join(
+          storeDir,
+          'retailops',
+          '00b-02v',
+          'model-budgets',
+          'instance.json',
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      fs.existsSync(
+        path.join(
+          storeDir,
+          'retailops',
+          'retail-04',
+          'model-budgets',
+          'instance.json',
+        ),
+      ),
+    ).toBe(true);
+  });
+
   it('retains a pre-dispatch reservation after process loss and refuses replay', () => {
     const { storeDir } = makeStore();
     const admission = reserve(storeDir);

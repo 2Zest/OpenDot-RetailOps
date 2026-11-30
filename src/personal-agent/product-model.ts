@@ -117,6 +117,16 @@ export function productModelConfiguration(
       'Durable requires configured API-key authentication; OAuth bridging is pending',
     );
   const validationConfig = durableValidationConfig(DATA_DIR);
+  const retailOpsValidationMode =
+    process.env.MINICLAW_RETAILOPS_VALIDATION_MODE;
+  if (
+    retailOpsValidationMode !== undefined &&
+    retailOpsValidationMode !== 'false' &&
+    retailOpsValidationMode !== 'true'
+  )
+    throw new Error('RetailOps validation mode configuration rejected');
+  if (validationConfig && retailOpsValidationMode === 'true')
+    throw new Error('Durable validation modes are mutually exclusive');
   if (validationConfig)
     assertDurableValidationProvider({
       api,
@@ -124,9 +134,10 @@ export function productModelConfiguration(
       modelId,
       nodeEnv: process.env.NODE_ENV,
     });
-  const maxOutputTokens = validationConfig
-    ? DURABLE_VALIDATION_MAX_OUTPUT_PER_REQUEST
-    : configuredMaxOutputTokens;
+  const maxOutputTokens =
+    validationConfig || retailOpsValidationMode === 'true'
+      ? DURABLE_VALIDATION_MAX_OUTPUT_PER_REQUEST
+      : configuredMaxOutputTokens;
   const fingerprint = createHash('sha256')
     .update(
       JSON.stringify({
@@ -138,6 +149,15 @@ export function productModelConfiguration(
         ...(visionInput ? { visionInput } : {}),
         ...(validationConfig
           ? { durableValidationMode: validationConfig.mode }
+          : {}),
+        ...(retailOpsValidationMode === 'true'
+          ? {
+              retailOpsValidationMode: true,
+              retailOpsValidationScope:
+                process.env.MINICLAW_RETAILOPS_VALIDATION_SCOPE ?? null,
+              retailOpsReadStoreIds:
+                process.env.MINICLAW_RETAILOPS_READ_STORE_IDS ?? null,
+            }
           : {}),
         // Preserve historical Host fingerprints, but fence a change between
         // an existing Host Group session and its newly permitted container
@@ -170,12 +190,25 @@ export function selectNewProductRuntime(
   prompt = '',
   access?: ProductModelAccess,
 ): RuntimeSelection {
+  const validationConfig = durableValidationConfig(DATA_DIR);
+  const retailOpsValidationMode =
+    process.env.MINICLAW_RETAILOPS_VALIDATION_MODE;
   if (
-    durableValidationConfig(DATA_DIR) &&
+    retailOpsValidationMode !== undefined &&
+    retailOpsValidationMode !== 'false' &&
+    retailOpsValidationMode !== 'true'
+  )
+    throw new Error('RetailOps validation mode configuration rejected');
+  if (validationConfig && retailOpsValidationMode === 'true')
+    throw new Error('Durable validation modes are mutually exclusive');
+  if (
+    validationConfig &&
     requested !== undefined &&
     requested !== 'node-durable'
   )
     throw new Error('Durable validation requires the Node Durable runtime');
+  if (retailOpsValidationMode === 'true' && requested !== 'node-durable')
+    throw new Error('RetailOps validation requires explicit Node Durable');
   if (requested === 'local-pi') return { kind: 'pi-coding-agent' };
   if (requested === 'cloudflare-durable') {
     if (process.env.MINICLAW_CLOUD_RUNTIME !== 'true')
