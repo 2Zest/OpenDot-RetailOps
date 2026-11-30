@@ -27,3 +27,11 @@
 合成 Provider 仅控制模型响应，不能 mock Handoff、权限、SQLite 或 Runtime。真实模型不用于证明权限边界；合成通过后另行冻结 #18 独立预算和隔离 UI 配置，未批准前不发真实请求，不借用 #25/#16 预算。
 
 三层对齐：总体计划要求复用原 Durable/Handoff/Trace；Issue 要求角色隔离与失败安全；N0 将改动限制为一个测试文件及文档。未通过全部验收节点不得报告 PASS/DONE。
+
+
+## R13 预算及运行状态补充（2026-11-30）
+
+- 用户已另行批准独立 #18 DeepSeek Flash 预算：最多 4 次上游请求、8,000 输入 Token 估算、1,024 输出 Token、单次上限 256、零自动重试；不借用其他 Issue 预算。
+- 隔离 Provider UI 核验 URL https://api.deepseek.com/anthropic、模型 deepseek-flash 和已保存的输出上限 256；密钥未读取。
+- 群组角色授权最小化为 Miniclaw 3 次 + Reviewer 1 次，两者仅有空工具能力列表，工作区读取与私有成果创建均未授权。
+- 本轮产品入口的两次发送均在 Handoff 建立前被服务端拒绝；回读数据库为 0 用户消息、0 Handoff、0 模型请求。此为产品入口阻塞，不修改原验收条件；先诊断具体拒绝原因，不作第三次重复提交。
