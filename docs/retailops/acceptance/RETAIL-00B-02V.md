@@ -377,3 +377,39 @@ npm fixture suite 退出码 0 只证明锁定 SDK adapter 的模拟路径正常�
 - 9 个定向测试文件：35/35 通过，退出码 0。包括 RetailOps 产品授权与产品入口、Durable 预算/策略/运行时/进程恢复、Anthropic usage 诊断、Product model 计量和 Product Runtime HTTP 恢复。Provider 均为合成实现，没有真实模型请求。
 - 该临时合并需要显式处理共享 Runtime 冲突；测试只证明这份临时组合可编译且所列定向用例通过，不会替代正式合并后的回归。建议先合入 #102，再由 #98 同步最新 develop/retailops 并重跑组合回归。
 - R8 uncertain 账本、UNKNOWN usage/费用不变；真实 Durable 同一 Task/Submission 成功恢复仍未通过。Issue #16 继续 OPEN/BLOCKED，#18 不解锁。
+
+
+## R11 普通计量兼容性修订（2026-11-30）
+
+本轮只修改独立计量模块与合成 SSE 定向测试，未触及 product-runtime.ts，不与 #102 的共享文件工作冲突。起始 PR #98 HEAD 为 f30e024d3da7b3d2a3d2206643cd3ba78f875d55；未读取或清除此前的真实 UNKNOWN / uncertain 账本，也没有新建实例或发起真实模型请求。
+
+### 用量严格校验作用域
+
+meteredModelApi 以模型请求 charge 阶段是否返回原生 admission permit，区分显式严格预算与普通调用：
+
+- #16 的 Durable Validation ledger 会预约并返回 admission，SSE 缺失或非法 usage 仍 fail-closed，记录 uncertain 与诊断，不用 SDK 默认零值抵作真实用量。
+- 普通无专属 usage admission 的 Anthropic 调用不因缺失/非法 usage 被新的规则整体拒绝；结果继续正常完成，但观测结果注明 usageEvidence=missing/invalid、相应诊断码，并省略未知 usage 字段，不能读成零 Token。
+- 完整 usage 的普通调用保留输入、输出及 cache read/write 统计；Goal/Handoff 原有请求/执行计数门及 Member 原生 admission 代码没有修改。
+
+Durable Validation ledger 对 usageEvidence=invalid 不再同时归类为 usage_missing；仍单独写入 usage_invalid 并 fail-closed。不会放宽预算、重置历史账本或降低 Goal/Handoff 限制。
+
+### 合成协议测试与结果
+
+新增普通无预算分支的完整、缺失及非法 usage SSE 用例；原有严格预算分支仍验证完整计量、缺失/非法 usage 的 uncertain、错误和账本门禁。使用锁定 Pi Anthropic SSE 解析器及本地合成响应，没有访问真实 Provider。
+
+- npm test -- --run tests/metered-model-api-anthropic-diagnostics.test.ts：1 文件 / 8 项通过，退出码 0。
+- 普通完整用量：input 10、output 4、cacheRead 2、cacheWrite 1，返回成功。
+- 普通缺失 usage：返回成功并标记 missing；没有 usage 数字。
+- 普通非法 usage：返回成功并标记 invalid；没有 usage 数字。
+- 严格预算缺失/非法 usage：保留 fail-closed 和 uncertain 行为。
+- R8 的历史 uncertain / UNKNOWN usage 与费用不变；本轮没有真实模型恢复结果。Issue #16 保持 OPEN / BLOCKED，不解锁 #18。
+
+待 #102 阶段合并后，本 PR 仍需按主控要求同步最新 develop、处理共享 Product Runtime 冲突并运行正式组合回归。
+
+
+## R11 定向组合回归补记
+
+- npm run typecheck：退出码 0。
+- npm test -- --run tests/metered-model-api-anthropic-diagnostics.test.ts tests/durable-validation-budget.test.ts tests/product-model-metering.test.ts tests/host-observability.test.ts：4 文件 / 39 项通过，退出码 0。
+- npm run docs:check：295 篇 Markdown 通过；git diff --check：退出码 0。
+- 测试 Provider 均为本地合成 SSE；没有产生新的真实模型请求、费用、实例或预算账本。历史 R8 uncertain 与 UNKNOWN 费用未更动。

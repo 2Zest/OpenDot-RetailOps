@@ -379,7 +379,9 @@ export function meteredModelApi(
       try {
         settle({
           kind: reason,
-          usage: partial?.usage,
+          ...(evidence === undefined || evidence === 'complete'
+            ? { usage: partial?.usage }
+            : {}),
           usageEvidence: evidence,
           diagnosticCodes: settledCodes,
         });
@@ -388,7 +390,9 @@ export function meteredModelApi(
       }
       finishObservation({
         kind: reason,
-        usage: partial?.usage,
+        ...(evidence === undefined || evidence === 'complete'
+          ? { usage: partial?.usage }
+          : {}),
         usageEvidence: evidence,
         diagnosticCodes: settledCodes,
       });
@@ -508,13 +512,12 @@ export function meteredModelApi(
                 model.api === 'anthropic-messages' && requestStarted
                   ? anthropicUsageEvidence()
                   : undefined;
-              if (evidence && evidence !== 'complete') {
+              if (evidence && evidence !== 'complete' && permit) {
                 const codes: ModelRequestDiagnosticCode[] = [
                   evidence === 'invalid' ? 'usage_invalid' : 'usage_missing',
                 ];
                 settle({
                   kind: 'error',
-                  usage: event.message.usage,
                   usageEvidence: evidence,
                   diagnosticCodes: codes,
                 });
@@ -527,10 +530,21 @@ export function meteredModelApi(
                 );
                 continue;
               }
+              const incompleteUsageCode =
+                evidence === 'missing'
+                  ? 'usage_missing'
+                  : evidence === 'invalid'
+                    ? 'usage_invalid'
+                    : undefined;
               settle({
                 kind: 'done',
-                usage: event.message.usage,
+                ...(evidence === undefined || evidence === 'complete'
+                  ? { usage: event.message.usage }
+                  : {}),
                 usageEvidence: evidence,
+                ...(incompleteUsageCode
+                  ? { diagnosticCodes: [incompleteUsageCode] }
+                  : {}),
               });
               finished = true;
             } else if (event.type === 'error') {
@@ -556,7 +570,9 @@ export function meteredModelApi(
               if (evidence === 'invalid') codes.push('usage_invalid');
               settle({
                 kind: reason,
-                usage: event.error.usage,
+                ...(evidence === undefined || evidence === 'complete'
+                  ? { usage: event.error.usage }
+                  : {}),
                 usageEvidence: evidence,
                 diagnosticCodes: codes,
               });

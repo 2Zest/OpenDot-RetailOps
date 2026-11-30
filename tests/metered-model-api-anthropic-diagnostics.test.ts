@@ -97,6 +97,33 @@ function makeCall(storeDir: string) {
   );
 }
 
+async function runOrdinary(response: Response, observed: { result?: unknown }) {
+  const api = meteredModelApi(
+    anthropicMessagesApi(),
+    () => {},
+    () => undefined,
+    () => ({
+      finished(result) {
+        observed.result = result;
+      },
+    }),
+  );
+  const output = api.streamSimple(
+    model,
+    {
+      messages: [
+        { role: 'user', content: 'ordinary synthetic probe', timestamp: 0 },
+      ],
+    },
+    {
+      apiKey: 'synthetic-fixture-only',
+      fetch: async () => response,
+      maxTokens: 256,
+    },
+  );
+  return output.result();
+}
+
 async function run(storeDir: string, response: Response) {
   const api = makeCall(storeDir);
   const output = api.streamSimple(
@@ -142,6 +169,70 @@ describe('locked Pi Anthropic SSE usage diagnostics', () => {
       usage: { input: 10, output: 4, cacheRead: 2, cacheWrite: 1 },
     });
     expect(current.diagnostics).toEqual([]);
+  });
+
+  it('keeps complete usage available for ordinary no-budget calls', async () => {
+    const observed: { result?: unknown } = {};
+    const reply = await runOrdinary(
+      new Response(sse(), {
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+      observed,
+    );
+    expect(reply.stopReason).toBe('stop');
+    expect(reply.usage).toMatchObject({
+      input: 10,
+      output: 4,
+      cacheRead: 2,
+      cacheWrite: 1,
+    });
+    expect(observed.result).toMatchObject({
+      kind: 'done',
+      usageEvidence: 'complete',
+      usage: { input: 10, output: 4, cacheRead: 2, cacheWrite: 1 },
+    });
+  });
+
+  it('preserves ordinary no-budget responses while reporting missing usage as unknown', async () => {
+    const observed: { result?: unknown } = {};
+    const reply = await runOrdinary(
+      new Response(sse({ output_tokens: 0 }, { output_tokens: 4 }), {
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+      observed,
+    );
+    expect(reply.stopReason).toBe('stop');
+    expect(observed.result).toMatchObject({
+      kind: 'done',
+      usageEvidence: 'missing',
+      diagnosticCodes: ['usage_missing'],
+    });
+    expect(observed.result).not.toHaveProperty('usage');
+  });
+
+  it('preserves ordinary no-budget responses while reporting invalid usage without zeros', async () => {
+    const observed: { result?: unknown } = {};
+    const reply = await runOrdinary(
+      new Response(
+        sse(
+          {
+            input_tokens: '10',
+            output_tokens: 0,
+            cache_read_input_tokens: -4,
+          },
+          { output_tokens: 4 },
+        ),
+        { headers: { 'content-type': 'text/event-stream' } },
+      ),
+      observed,
+    );
+    expect(reply.stopReason).toBe('stop');
+    expect(observed.result).toMatchObject({
+      kind: 'done',
+      usageEvidence: 'invalid',
+      diagnosticCodes: ['usage_invalid'],
+    });
+    expect(observed.result).not.toHaveProperty('usage');
   });
 
   it('fails closed and records missing usage when final output usage is absent', async () => {

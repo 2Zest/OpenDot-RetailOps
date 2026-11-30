@@ -434,7 +434,10 @@ export function reserveDurableValidationModelRequest(input: {
           codes.add(
             result.kind === 'aborted' ? 'caller_cancelled' : 'provider_error',
           );
-        if (result.usageEvidence === 'missing' || !usageWasProvided)
+        if (
+          result.usageEvidence === 'missing' ||
+          (!usageWasProvided && result.usageEvidence !== 'invalid')
+        )
           codes.add('usage_missing');
         if (
           result.usageEvidence === 'invalid' ||
