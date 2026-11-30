@@ -99,5 +99,8 @@ Runtime 集成完成后：
 
 成本边界：专属验证集成使用固定的 loopback 合成 Provider；不使用真实凭据。该模式没有独立于 #98 的真实模型预算账本，因此不得发起真实模型请求。待全部合成安全测试和组合兼容通过后，再提交明确的 #25 独立请求/Token/费用预算与固定线上 Provider 方案审批。
 
-
 R10 最终工程验证：build:all、typecheck、RetailOps 包测试 202/202、文档与 diff 检查通过。根全量测试退出码 1（548 文件通过、9 失败、13 跳过；3908 测试通过、5 失败、44 跳过）；8 个失败文件签名与既有记录相同，另有 Group Discussion 容器 Workspace 用例未分类失败。详见 RETAIL-04.md。
+
+## R10 清洁工作区及日常启动实测补记（2026-11-30）
+
+在独立 detached worktree /tmp/opendot-r10-clean-aedf41f（HEAD aedf41f）按 CI 顺序完成根、Web、Agent Runner、Cloud Agent 的四条 npm ci --no-audit --no-fund，均退出码 0；没有安装 RetailOps 子包 node_modules，也没有改 lockfile。随后 npm run build:all 退出码 0。使用临时 HOME/数据目录与 loopback 端口运行 npm start，GET /api/health 返回 200；停止服务后 worktree 干净。详细限制及命令见 RETAIL-04.md 的“R10 清洁工作区安装与启动兼容性复核”。

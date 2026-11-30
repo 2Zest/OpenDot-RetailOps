@@ -58,13 +58,11 @@
 
 工程构建审查：根 prebuild、pretypecheck、pretest、predev、prestart 的目的均是保证 RetailOps dist 已生成后，现有宿主构建、测试和启动可安全静态导入公共包。build:all 经根 npm run build 自动触发 prebuild；CI 先根 npm ci，锁定的 TypeScript/Zod 可由子包脚本沿父级 node_modules/.bin 解析，不要求改 CI、升级依赖或添加锁文件。该判断还需以干净 worktree 下根/子包安装与 build/start 实测回执确认。
 
-
 ### R10 入口降级修正补记
 
 首次产品级非管理员负向试验把隔离用户降为 member 后，POST /api/groups/:jid/sessions 返回了 runtime_kind=pi-coding-agent，发现专属验证可能绕过 Product Runtime 的拒绝边界并静默降级。新增 src/personal-agent/product-model.ts 会话选择守卫：验证模式只接受显式 node-durable，非法验证模式配置及 local-pi/未指定运行时均在会话创建入口拒绝；不影响未启用验证模式的普通 Session。N0 修改范围据此增加该单一路径。
 
 产品入口负向回归现已覆盖：active admin 的隔离 Durable Session 正常执行；缺少唯一 store allowlist 时任务失败且 Provider 请求数不增加；撤销 owner admin 角色后，已有 Durable Session 的新输入失败且无 Provider 请求；验证模式下请求 local-pi 的新 Session 返回 409；工具执行中权限撤销由授权 helper 的确定性延迟测试拒绝。Provider 可见工具为四个精确 RetailOps 名称；未注册 Memory 工具与越权实体参数均未执行。当前这些均为合成 Provider 证据。
-
 
 ### R10 工程回归结果（2026-11-30）
 
@@ -73,3 +71,25 @@
 - 根全量 npm test -- --run：退出码 1；570 个测试文件中 548 通过、9 失败、13 跳过；3,957 项中 3,908 通过、5 失败、44 跳过。已知 8 个失败文件签名仍为 5 个 Hono 路由导入错误、brand PNG/ICNS 摘要、browser-target-policy 跨进程时序和 Pocket 子进程错误。另有 tests/group-discussion-http.test.ts 的一个默认容器 Workspace 用例超时，运行状态为 model_attempts=0 / 无 Provider 请求。该用例在 detached 基线 c239a9b worktree 曾单独通过 1/1，但本轮当前分支单独执行失败；故将其列为未分类、可能受环境/时序影响，不能据单次基线通过认定为历史失败，也不能认定是本次代码引入。没有改动该测试或相关 Group 代码。
 - 根 package.json 既有 prebuild/pretypecheck/pretest/predev/prestart 生命周期未修改。CI 工作流是手动触发并先安装根/Web/Agent Runner 锁文件；build:all 经 npm run build 触发 prebuild，start 经 prestart 构建 RetailOps 公共 dist。本轮当前工作树 build:all 通过；独立 clean worktree 的安装和 npm start 健康检查仍待回执。
 - 全量根测试的不通过项原样保留。本回执不把历史签名或单次测试表现用作 PASS 依据。
+
+### R10 清洁工作区安装与启动兼容性复核（2026-11-30）
+
+使用独立 detached worktree /tmp/opendot-r10-clean-aedf41f，固定 HEAD aedf41f；没有复用业务数据、原 Home 或其他运行实例。按仓库 CI 的锁文件安装顺序执行：
+
+- npm ci --no-audit --no-fund：退出码 0。
+- npm --prefix web ci --no-audit --no-fund：退出码 0。
+- npm --prefix container/agent-runner ci --no-audit --no-fund：退出码 0。
+- npm --prefix apps/cloud-agent ci --no-audit --no-fund：退出码 0。
+- 安装过程有可选依赖安装脚本未获准的 npm 提示；以上命令均成功，随后 build 和启动实测通过。未安装 apps/retailops/node_modules，也未改依赖或 lockfile。
+- npm run build:all：退出码 0。
+- 从该清洁 worktree 运行 npm start，使用临时 HOME、独立临时数据目录、loopback 动态端口 127.0.0.1:37929 和 PLUGIN_AUTO_SCAN=false；GET /api/health 返回 HTTP 200。服务停止后，worktree 状态干净，RetailOps 子包没有生成本地 node_modules。
+
+这证明当前锁文件安装序列、根 build:all 和 npm start 在清洁 worktree 可用；没有证明真实模型调用、真实商店数据、价格/成本来源或完整根测试套件通过。临时工作目录与服务数据已独立于任务工作区。
+
+### R10 与 RETAIL-00B-02V 临时组合兼容回归（2026-11-30）
+
+为验证 #102 与 #98 现有改动组合，建立仅用于测试的临时合并工作树 /tmp/opendot-r10-combined-aedf41f-b03d00b，没有更新或提交到任一正式分支。两个 PR 都修改 src/personal-agent/product-runtime.ts，组合合并需要人工解决共享文件冲突；临时结果保留两种模式互斥、各自工具 allowlist、预算/权限门禁，并在 RetailOps 专属验证模式下关闭历史 Mem0 上下文注入。
+
+- npm run typecheck：退出码 0。
+- 9 个定向测试文件：35/35 通过，退出码 0。涵盖 RetailOps 授权/产品入口、Durable 预算/策略/运行时/同步中断恢复、Anthropic usage 诊断、模型计量及产品 Runtime HTTP 恢复。测试 Provider 为合成实现。
+- 组合验证没有触发真实模型或更改正式 PR；由于共享文件存在冲突，本结果只说明所记录临时组合可编译并通过定向测试，正式合并顺序仍应先合入 #102，再由 #98 同步新基线并复跑。
