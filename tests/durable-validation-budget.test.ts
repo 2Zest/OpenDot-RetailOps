@@ -1,0 +1,419 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  readDurableValidationBudget,
+  reserveDurableValidationModelRequest,
+} from '../src/personal-agent/durable-validation-budget.js';
+
+const roots: string[] = [];
+const sessionId = '5e8f82e1-65f8-4bb1-8f03-23abc7c3c136';
+const configFingerprint = 'a'.repeat(64);
+
+function makeStore() {
+  const root = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'durable-validation-budget-'),
+  );
+  roots.push(root);
+  const storeDir = path.join(root, 'data', 'db');
+  fs.mkdirSync(storeDir, { recursive: true, mode: 0o700 });
+  return { root, storeDir };
+}
+
+function request(contextBytes = 100) {
+  return { contextWindow: 128000, maxOutputTokens: 256, contextBytes };
+}
+function usage(input: number, output: number) {
+  return {
+    input,
+    output,
+    cacheRead: 10,
+    cacheWrite: 2,
+    totalTokens: input + output + 12,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  } as any;
+}
+
+function reserve(storeDir: string, contextBytes = 100) {
+  return reserveDurableValidationModelRequest({
+    storeDir,
+    sessionId,
+    configFingerprint,
+    modelId: 'fixture-model',
+    request: request(contextBytes),
+  });
+}
+
+afterEach(() => {
+  for (const root of roots.splice(0))
+    fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe('Node Durable validation model budget ledger', () => {
+  it('persists reservation, dispatch and confirmed usage across manager recreation', () => {
+    const { storeDir } = makeStore();
+    const first = reserve(storeDir);
+    let ledger = readDurableValidationBudget({
+      storeDir,
+      configFingerprint,
+    });
+    expect(ledger.calls[0].state).toBe('reserved');
+    first.dispatch();
+    first.settle({ kind: 'done', usage: usage(220, 31) });
+
+    ledger = readDurableValidationBudget({
+      storeDir,
+      configFingerprint,
+    });
+    expect(ledger.calls).toHaveLength(1);
+    expect(ledger.calls[0]).toMatchObject({
+      state: 'confirmed',
+      modelId: 'fixture-model',
+      estimatedInputTokens: 562,
+      reservedOutputTokens: 256,
+      usage: { input: 220, output: 31, cacheRead: 10, cacheWrite: 2 },
+    });
+    const serialized = fs.readFileSync(
+      path.join(
+        storeDir,
+        'retailops',
+        '00b-02v',
+        'model-budgets',
+        'instance.json',
+      ),
+      'utf8',
+    );
+    expect(serialized).not.toMatch(/api.?key|request.?body|prompt|secret/iu);
+    expect(reserve(storeDir)).toBeDefined();
+  });
+
+  it('keeps RetailOps and Node Durable validation budgets in independent ledgers', () => {
+    const { storeDir } = makeStore();
+    const durable = reserve(storeDir);
+    durable.dispatch();
+    durable.settle({ kind: 'done', usage: usage(120, 20) });
+
+    const retail = reserveDurableValidationModelRequest({
+      storeDir,
+      sessionId,
+      configFingerprint,
+      modelId: 'retail-fixture-model',
+      request: request(),
+      ledgerNamespace: 'retail-04',
+    });
+    retail.dispatch();
+    retail.settle({ kind: 'done', usage: usage(130, 25) });
+
+    expect(
+      readDurableValidationBudget({ storeDir, configFingerprint }).calls,
+    ).toMatchObject([
+      {
+        state: 'confirmed',
+        modelId: 'fixture-model',
+        usage: { input: 120, output: 20 },
+      },
+    ]);
+    expect(
+      readDurableValidationBudget({
+        storeDir,
+        configFingerprint,
+        ledgerNamespace: 'retail-04',
+      }).calls,
+    ).toMatchObject([
+      {
+        state: 'confirmed',
+        modelId: 'retail-fixture-model',
+        usage: { input: 130, output: 25 },
+      },
+    ]);
+    expect(
+      fs.existsSync(
+        path.join(
+          storeDir,
+          'retailops',
+          '00b-02v',
+          'model-budgets',
+          'instance.json',
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      fs.existsSync(
+        path.join(
+          storeDir,
+          'retailops',
+          'retail-04',
+          'model-budgets',
+          'instance.json',
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  it('retains a pre-dispatch reservation after process loss and refuses replay', () => {
+    const { storeDir } = makeStore();
+    const admission = reserve(storeDir);
+    admission.dispatch();
+    const ledgerAfterRestart = readDurableValidationBudget({
+      storeDir,
+      configFingerprint,
+    });
+    expect(ledgerAfterRestart.calls[0].state).toBe('dispatched');
+    expect(() => reserve(storeDir)).toThrow(
+      'DURABLE_VALIDATION_USAGE_UNCERTAIN',
+    );
+  });
+
+  it('records failed or missing usage as uncertain and fails closed', () => {
+    const { storeDir } = makeStore();
+    const admission = reserve(storeDir);
+    admission.dispatch();
+    expect(() =>
+      admission.settle({ kind: 'aborted', usage: usage(100, 12) }),
+    ).toThrow('DURABLE_VALIDATION_USAGE_UNCERTAIN');
+    const ledger = readDurableValidationBudget({
+      storeDir,
+      configFingerprint,
+    });
+    expect(ledger.calls[0]).toMatchObject({
+      state: 'uncertain',
+      usage: { input: 100, output: 12 },
+    });
+    expect(() => reserve(storeDir)).toThrow(
+      'DURABLE_VALIDATION_USAGE_UNCERTAIN',
+    );
+  });
+
+  it('persists compact usage-missing and invalid-usage diagnostics without weakening fail-closed settlement', () => {
+    const missing = makeStore();
+    const missingCall = reserve(missing.storeDir);
+    missingCall.dispatch();
+    expect(() =>
+      missingCall.settle({
+        kind: 'done',
+        usage: usage(220, 31),
+        usageEvidence: 'missing',
+        diagnosticCodes: ['usage_missing'],
+      }),
+    ).toThrow('DURABLE_VALIDATION_USAGE_UNCERTAIN');
+    const missingLedger = readDurableValidationBudget({
+      storeDir: missing.storeDir,
+      configFingerprint,
+    });
+    expect(missingLedger.calls[0]).toMatchObject({
+      state: 'uncertain',
+      diagnosticCodes: ['usage_missing'],
+    });
+    expect(missingLedger.diagnostics).toMatchObject([
+      { sessionId, modelId: 'fixture-model', code: 'usage_missing' },
+    ]);
+
+    const invalid = makeStore();
+    const invalidCall = reserve(invalid.storeDir);
+    invalidCall.dispatch();
+    expect(() =>
+      invalidCall.settle({
+        kind: 'done',
+        usage: { ...usage(220, 31), output: -1 } as any,
+        usageEvidence: 'invalid',
+        diagnosticCodes: ['usage_invalid'],
+      }),
+    ).toThrow('DURABLE_VALIDATION_USAGE_UNCERTAIN');
+    const invalidLedger = readDurableValidationBudget({
+      storeDir: invalid.storeDir,
+      configFingerprint,
+    });
+    expect(invalidLedger.calls[0]).toMatchObject({
+      state: 'uncertain',
+      diagnosticCodes: ['usage_invalid'],
+    });
+    expect(invalidLedger.calls[0].usage).toBeUndefined();
+  });
+
+  it('classifies provider failure and output reservation exceedance in the durable ledger', () => {
+    const provider = makeStore();
+    const failed = reserve(provider.storeDir);
+    failed.dispatch();
+    expect(() =>
+      failed.settle({
+        kind: 'error',
+        usage: usage(120, 12),
+        diagnosticCodes: ['provider_error'],
+      }),
+    ).toThrow('DURABLE_VALIDATION_USAGE_UNCERTAIN');
+    expect(
+      readDurableValidationBudget({
+        storeDir: provider.storeDir,
+        configFingerprint,
+      }).calls[0].diagnosticCodes,
+    ).toContain('provider_error');
+
+    const exceeded = makeStore();
+    const tooMany = reserve(exceeded.storeDir);
+    tooMany.dispatch();
+    expect(() =>
+      tooMany.settle({ kind: 'done', usage: usage(220, 257) }),
+    ).toThrow('DURABLE_VALIDATION_USAGE_UNCERTAIN');
+    const ledger = readDurableValidationBudget({
+      storeDir: exceeded.storeDir,
+      configFingerprint,
+    });
+    expect(ledger.calls[0].diagnosticCodes).toContain('budget_exceeded');
+  });
+
+  it('reports lock conflict and corrupt ledger as redacted diagnostic codes', () => {
+    const locked = makeStore();
+    const directory = path.join(
+      locked.storeDir,
+      'retailops',
+      '00b-02v',
+      'model-budgets',
+    );
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(directory, 'instance.lock'), '', {
+      mode: 0o600,
+    });
+    expect(() => reserve(locked.storeDir)).toThrow(
+      expect.objectContaining({ code: 'ledger_lock_conflict' }),
+    );
+
+    const corrupt = makeStore();
+    const corruptDir = path.join(
+      corrupt.storeDir,
+      'retailops',
+      '00b-02v',
+      'model-budgets',
+    );
+    fs.mkdirSync(corruptDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(corruptDir, 'instance.json'), '{invalid', {
+      mode: 0o600,
+    });
+    expect(() => reserve(corrupt.storeDir)).toThrow(
+      expect.objectContaining({ code: 'ledger_integrity_failure' }),
+    );
+  });
+
+  it('classifies ledger read and write failures without exposing filesystem details', () => {
+    const writeFailure = makeStore();
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      throw new Error('/private/fixture/path');
+    });
+    let writeError: unknown;
+    try {
+      reserve(writeFailure.storeDir);
+    } catch (error) {
+      writeError = error;
+    } finally {
+      rename.mockRestore();
+    }
+    expect(writeError).toMatchObject({
+      code: 'ledger_write_failure',
+      message: 'DURABLE_VALIDATION_LEDGER_WRITE_FAILED',
+    });
+    expect(String((writeError as Error).message)).not.toContain(
+      '/private/fixture/path',
+    );
+
+    const readFailure = makeStore();
+    const admission = reserve(readFailure.storeDir);
+    admission.dispatch();
+    admission.settle({
+      kind: 'done',
+      usage: usage(1, 1),
+      usageEvidence: 'complete',
+    });
+    const read = vi.spyOn(fs, 'readFileSync').mockImplementation(() => {
+      throw new Error('/private/fixture/path');
+    });
+    let readError: unknown;
+    try {
+      reserve(readFailure.storeDir);
+    } catch (error) {
+      readError = error;
+    } finally {
+      read.mockRestore();
+    }
+    expect(readError).toMatchObject({
+      code: 'ledger_read_failure',
+      message: 'Durable validation budget ledger read failed',
+    });
+    expect(String((readError as Error).message)).not.toContain(
+      '/private/fixture/path',
+    );
+  });
+
+  it('rejects an unsafe budget directory as an integrity failure', () => {
+    const unsafe = makeStore();
+    const directory = path.join(unsafe.storeDir, 'retailops');
+    fs.mkdirSync(directory, { mode: 0o755 });
+    fs.chmodSync(directory, 0o755);
+    expect(() => reserve(unsafe.storeDir)).toThrow(
+      expect.objectContaining({
+        code: 'ledger_integrity_failure',
+        message: 'Durable validation budget directory boundary rejected',
+      }),
+    );
+  });
+
+  it('enforces per-request output and input reservation before dispatch', () => {
+    const { storeDir } = makeStore();
+    expect(() =>
+      reserveDurableValidationModelRequest({
+        storeDir,
+        sessionId,
+        configFingerprint,
+        modelId: 'fixture-model',
+        request: { ...request(), maxOutputTokens: 257 },
+      }),
+    ).toThrow('DURABLE_VALIDATION_TOKEN_RESERVATION_REJECTED');
+    expect(() => reserve(storeDir, 40000)).toThrow(
+      'DURABLE_VALIDATION_TOKEN_RESERVATION_REJECTED',
+    );
+  });
+
+  it('enforces the request cap across Sessions in the same dedicated instance', () => {
+    const { storeDir } = makeStore();
+    const secondSessionId = 'a8b318f0-9e3d-4e01-9c86-d947e9074e14';
+    for (let index = 0; index < 12; index++) {
+      const currentSessionId = index % 2 === 0 ? sessionId : secondSessionId;
+      const admission = reserveDurableValidationModelRequest({
+        storeDir,
+        sessionId: currentSessionId,
+        configFingerprint,
+        modelId: 'fixture-model',
+        request: request(),
+      });
+      admission.dispatch();
+      admission.settle({ kind: 'done', usage: usage(220, 31) });
+    }
+    const ledger = readDurableValidationBudget({
+      storeDir,
+      configFingerprint,
+    });
+    expect(ledger.calls).toHaveLength(12);
+    expect(new Set(ledger.calls.map((call) => call.sessionId)).size).toBe(2);
+    expect(() =>
+      reserveDurableValidationModelRequest({
+        storeDir,
+        sessionId: secondSessionId,
+        configFingerprint,
+        modelId: 'fixture-model',
+        request: request(),
+      }),
+    ).toThrow('DURABLE_VALIDATION_REQUEST_BUDGET_EXHAUSTED');
+  });
+
+  it('rejects a changed model configuration identity instead of resetting usage', () => {
+    const { storeDir } = makeStore();
+    const admission = reserve(storeDir);
+    admission.dispatch();
+    admission.settle({ kind: 'done', usage: usage(220, 31) });
+    expect(() =>
+      readDurableValidationBudget({
+        storeDir,
+        configFingerprint: 'b'.repeat(64),
+      }),
+    ).toThrow('ledger identity rejected');
+  });
+});

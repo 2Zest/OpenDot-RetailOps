@@ -148,12 +148,27 @@ function streamingFixture() {
   );
   const charge = vi.fn();
   const deferred = vi.fn();
+  const observations: unknown[] = [];
   const api = meteredModelApi(
     { stream: dispatch, streamSimple: dispatch, fetchDeferred: deferred },
     () => {},
     charge,
+    () => ({
+      finished(result) {
+        observations.push(result);
+      },
+    }),
   );
-  return { model, message, source, dispatch, charge, api, deferred };
+  return {
+    model,
+    message,
+    source,
+    dispatch,
+    charge,
+    api,
+    deferred,
+    observations,
+  };
 }
 test('a stalled model is bounded, cannot hide transport retries, and ignores late success', async () => {
   vi.useFakeTimers();
@@ -176,6 +191,7 @@ test('a stalled model is bounded, cannot hide transport retries, and ignores lat
   expect(failed.errorMessage).toBe('MODEL_REQUEST_TIMEOUT');
   expect(isRetryableAssistantError(failed)).toBe(true);
   expect(f.dispatch.mock.calls[0][2]?.signal?.aborted).toBe(true);
+  expect(f.observations).toMatchObject([{ diagnosticCodes: ['timeout'] }]);
   expect(caller.signal.aborted).toBe(false);
   (f.message.content[0] as { text: string }).text = 'late private mutation';
   expect(failed.content).toEqual([{ type: 'text', text: 'partial' }]);
@@ -223,6 +239,9 @@ test('user cancellation remains aborted instead of becoming a retryable timeout'
   f.source.end();
   const cancelled = await output.result();
   expect(cancelled.stopReason).toBe('aborted');
+  expect(f.observations).toMatchObject([
+    { diagnosticCodes: ['caller_cancelled'] },
+  ]);
   expect(isRetryableAssistantError(cancelled)).toBe(false);
   await vi.advanceTimersByTimeAsync(PRODUCT_MODEL_REQUEST_TIMEOUT_MS);
   expect(f.charge).toHaveBeenCalledTimes(1);

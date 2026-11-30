@@ -513,6 +513,24 @@ test('Product Runtime exposes only authorized RetailOps reads and persists the t
       ),
     );
     expect(providerRequests).toHaveLength(8);
+    const retailBudget = JSON.parse(
+      fs.readFileSync(
+        path.join(
+          root,
+          'data/db/retailops/retail-04/model-budgets/instance.json',
+        ),
+        'utf8',
+      ),
+    ) as { calls: { state: string; modelId: string }[] };
+    expect(retailBudget.calls).toHaveLength(providerRequests.length);
+    expect(retailBudget.calls.every((call) => call.state === 'confirmed')).toBe(
+      true,
+    );
+    expect(
+      retailBudget.calls.every(
+        (call) => call.modelId === 'retailops-fixture-model',
+      ),
+    ).toBe(true);
     expect(observedToolResults).toHaveLength(7);
     expect(observedToolResults[0]).toContain('FOUND');
     expect(observedToolResults[0]).toContain(

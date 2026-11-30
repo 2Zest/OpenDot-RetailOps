@@ -100,6 +100,13 @@ import {
 import { getChannelType } from '../im-channel.js';
 import { deliverDurableNotice } from './durable-im-notice.js';
 import { validateAndResolvePath } from '../file-manager.js';
+import {
+  assertDurableValidationTool,
+  durableValidationConfig,
+  readDurableValidationFixture,
+} from './durable-validation-policy.js';
+import { reserveDurableValidationModelRequest } from './durable-validation-budget.js';
+import { waitAtDurableValidationTestBarrier } from './durable-validation-test-barrier.js';
 import { logger } from '../logger.js';
 import { mcpDigest } from '../mcp-contract.js';
 import { codingMcp } from './coding-mcp-service.js';
@@ -262,6 +269,18 @@ import {
   getBotHandoffAssociationBySession,
 } from '../bot-groups/handoff-store.js';
 
+// Capture the trusted Durable fixture mode before the service accepts requests.
+const DURABLE_VALIDATION_CONFIG = durableValidationConfig(DATA_DIR);
+const RETAILOPS_VALIDATION_MODE = process.env.MINICLAW_RETAILOPS_VALIDATION_MODE;
+if (
+  RETAILOPS_VALIDATION_MODE !== undefined &&
+  RETAILOPS_VALIDATION_MODE !== 'false' &&
+  RETAILOPS_VALIDATION_MODE !== 'true'
+)
+  throw new Error('RetailOps validation mode configuration rejected');
+if (DURABLE_VALIDATION_CONFIG && RETAILOPS_VALIDATION_MODE === 'true')
+  throw new Error('Durable validation modes are mutually exclusive');
+
 type RetailOpsReadDatabase = ReturnType<typeof openRetailOpsDatabase>;
 let retailOpsReadDatabase: RetailOpsReadDatabase | undefined;
 
@@ -275,11 +294,14 @@ type RetailOpsValidationScope = {
 };
 
 function retailOpsValidationDisablesPrivateMemory(): boolean {
-  return retailOpsValidationScope() !== undefined;
+  return (
+    DURABLE_VALIDATION_CONFIG !== undefined ||
+    retailOpsValidationScope() !== undefined
+  );
 }
 
 function retailOpsValidationScope(): RetailOpsValidationScope | undefined {
-  const mode = process.env.MINICLAW_RETAILOPS_VALIDATION_MODE;
+  const mode = RETAILOPS_VALIDATION_MODE;
   if (mode === undefined || mode === 'false') return undefined;
   if (mode !== 'true')
     throw new Error('RetailOps validation mode configuration rejected');
@@ -1200,7 +1222,20 @@ export class ProductRuntimeService {
     if (this.stopping || !/^[a-f0-9-]{36}$/i.test(sessionId))
       throw new Error('Runtime Session identity unavailable');
     const runtime = this.authorize(sessionId);
+    const validationConfig = DURABLE_VALIDATION_CONFIG;
     const validationScope = retailOpsValidationScope();
+    if (validationConfig && validationScope)
+      throw new Error('Durable validation modes are mutually exclusive');
+    if (
+      validationConfig &&
+      (groupSessionOrigin(sessionId) ||
+        memberSessionLease(sessionId) ||
+        handoffForProductSession(sessionId) ||
+        isGoalProductSession(sessionId))
+    )
+      throw new Error(
+        'Durable validation excludes Goal, Group and Handoff Sessions',
+      );
     if (
       validationScope &&
       (runtime.goal_id ||
@@ -1210,6 +1245,7 @@ export class ProductRuntimeService {
     )
       throw new Error('RetailOps validation requires a standalone Session');
     const authorize = (tool?: string) => {
+      if (validationConfig && tool) assertDurableValidationTool(tool);
       this.assertNodeOwnership(sessionId);
       assertBotHandoffAuthority(sessionId, { execute: true, tool });
       this.authorize(sessionId);
@@ -1233,7 +1269,23 @@ export class ProductRuntimeService {
     const { models, model, instructions, visionInput } = createProductModels(
       runtime,
       authorize,
-      (context, request) => {
+      async (context, request) => {
+        if (validationConfig || validationScope) {
+          if (validationConfig)
+            await waitAtDurableValidationTestBarrier({
+              storeDir: STORE_DIR,
+              sessionId,
+              configFingerprint: runtime.config_fingerprint,
+            });
+          return reserveDurableValidationModelRequest({
+            storeDir: STORE_DIR,
+            sessionId,
+            configFingerprint: runtime.config_fingerprint,
+            modelId: model.modelId,
+            request,
+            ledgerNamespace: validationScope ? 'retail-04' : '00b-02v',
+          });
+        }
         if (memberSessionLease(sessionId)) {
           const key = messagesDigest(context.messages),
             frame = memberFrames.get(key);
@@ -1360,6 +1412,14 @@ export class ProductRuntimeService {
       replay: 'safe',
       async execute(args, api) {
         const verify = await authorizeTool('read_workspace_file', api);
+        if (validationConfig) {
+          const text = readDurableValidationFixture(
+            validationConfig,
+            args.path,
+          );
+          verify();
+          return { output: [{ type: 'text' as const, text }] };
+        }
         const group = getRegisteredGroup(runtime.workspace_jid)!;
         const filename = validateAndResolvePath(
           group.folder,
@@ -1703,7 +1763,7 @@ export class ProductRuntimeService {
         };
       },
     });
-    const retailOpsTools = (() => {
+    const retailOpsTools = validationConfig ? [] : (() => {
       const configuredStoreIds = retailOpsReadStoreAllowlist();
       const storeIds = validationScope
         ? [validationScope.storeId]
@@ -1848,6 +1908,7 @@ export class ProductRuntimeService {
       ...retailOpsTools,
     ];
     const selectBaseTools = () => {
+      if (validationConfig) return [read];
       if (validationScope) return retailOpsTools;
       const capabilities = memberSessionLease(sessionId)
         ? (JSON.parse(
@@ -1859,9 +1920,10 @@ export class ProductRuntimeService {
       );
     };
     const baseTools = selectBaseTools();
-    const peerTools = groupSessionOrigin(sessionId)
-      ? [askGroup, readGroup]
-      : [];
+    const peerTools =
+      !validationConfig && groupSessionOrigin(sessionId)
+        ? [askGroup, readGroup]
+        : [];
     const tools = memberSessionLease(sessionId)
       ? [...baseTools, ...peerTools]
       : baseTools;
@@ -1870,9 +1932,11 @@ export class ProductRuntimeService {
       name: 'miniclaw-product-session',
       // Definition availability is not permission: Group tools are selected
       // from the active immutable grant per lease and reauthorized on execute.
-      tools: groupSessionOrigin(sessionId)
-        ? [...productTools, ...peerTools]
-        : baseTools,
+      tools: validationConfig
+        ? baseTools
+        : groupSessionOrigin(sessionId)
+          ? [...productTools, ...peerTools]
+          : baseTools,
       hooks: [
         hook(ToolTask, {
           beforeTool: async (call, api) => {
@@ -1997,6 +2061,7 @@ export class ProductRuntimeService {
               }
             }
             if (
+              !validationConfig &&
               !validationScope &&
               !memberSessionLease(sessionId) &&
               !groupSessionOrigin(sessionId)
@@ -2108,9 +2173,8 @@ export class ProductRuntimeService {
     };
     try {
       const mcpExecutionOwner = randomUUID();
-      // Opening the Harness acquired the exclusive native database lease.
-      // No approved external process is started by a competing owner.
-      const mcp = validationScope
+      // Either validation mode is denied access to external MCP servers.
+      const mcp = validationConfig || validationScope
         ? undefined
         : await openSessionMcp({
             sessionId,
@@ -2235,7 +2299,7 @@ export class ProductRuntimeService {
         : undefined;
       if (mcpExtension) registry.install(mcpExtension);
       const extensions = mcpExtension ? [extension, mcpExtension] : [extension];
-      if (!validationScope)
+      if (!validationConfig && !validationScope)
         recoverMcpDispatches(
           sessionId,
           runtime.owner_user_id,
@@ -2543,6 +2607,7 @@ export class ProductRuntimeService {
     } else {
       await this.owner(sessionId);
       if (
+        !DURABLE_VALIDATION_CONFIG &&
         payload.sender === runtime.owner_user_id &&
         !groupSessionOrigin(sessionId)
       ) {
