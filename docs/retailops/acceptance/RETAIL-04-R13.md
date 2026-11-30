@@ -1,6 +1,8 @@
 # RETAIL-04 R13：真实业务工具验收
 
-状态：N0 冻结；真实模型验收尚未运行。Issue #25 保持 OPEN / IN_PROGRESS。
+当前状态：真实 DeepSeek 已在 Product Runtime Node Durable 会话中自主调用并取得四项零售工具结果；因最终文本响应触及单次 256 Token 上限而没有可见最终分析，整体验收为 PARTIAL。Issue #25 保持 OPEN / IN_PROGRESS。
+
+本文件较早的日期小节记录其发生时的真实状态，保留作历史快照；以文末最新运行记录为当前验收结论。
 
 ## 基线与数据
 
@@ -85,3 +87,23 @@
 - `npm run docs:check` 通过（298 个 Markdown 文件）；`git diff --check` 通过。
 - 因桌面自动化检测到浏览器正有用户输入，且无障碍点击没有可用窗口坐标，我没有继续操控该页面。只读数据库回读显示 `product_session_runtimes=0`、`product_session_inputs=0`、`task_runs=0`；尚未证明点击后创建的记录为 `pi-durable`。实例 health 仍为 HTTP 200。
 - 没有发送模型请求；本轮模型请求数、fixture 任务工具调用数和账本使用量均为 0。不得将此 UI 入口验证写成真实模型验收。#25 保持 OPEN / IN_PROGRESS。
+
+## 真实 DeepSeek 多工具调用验收（2026-12-01）
+
+- **结论：PARTIAL。** 用户在隔离 UI 中创建的 `pi-durable` 会话通过 Product Runtime 正式入口调用固定 DeepSeek Provider。一个完整调用链中，模型自主顺序调用四项工具并取得四个非错误结果；但最终摘要请求因 `stopReason=length` / `max_tokens` 耗尽 256 Token，没有产生可见最终分析。保留失败记录，不将空白回复记作成功。
+- **初次会话失败记录：** Session `21399c22-d6bd-44a3-92d3-bd66fd360abd` 的第一条真实请求使用 256 输出上限，返回 3 个模型 `toolCall` 块后以 `length` 结束；无 `pi.tool-result`，UI 显示执行异常。该会话没有执行工具，不能计入工具验收。原生记录保存在 `/home/szz_user/.local/state/opendot-retailops-r13/retail-04/app/data/db/durable-sessions/21399c22-d6bd-44a3-92d3-bd66fd360abd.sqlite`。
+- **成功完成工具链的会话：** Session `8c2c90bb-9bfc-41e9-b0a4-7fab29882aee` 是独立 Node Durable 会话。模型在连续真实 Provider 请求中，每轮自主发起一个工具调用；每个调用均以 `toolUse` 结束并紧接一个 `pi.tool-result`，四项 `isError=false`，事件顺序如下：
+
+  | 顺序 | 模型自主调用 | 实际返回摘要 | 结果 |
+  | --- | --- | --- | --- |
+  | 1 | `retailops_get_product` | `FOUND`；单位 `EACH`；Evidence 为 `SIMULATED`，观测时间 `2026-11-30`，状态 `CURRENT` | 成功 |
+  | 2 | `retailops_get_batch` | `FOUND`；质量 `PASS`，到期日 `2026-12-31`；实物 8、不可售 1、预留 1、可售 6 `EACH`；同一模拟 Evidence | 成功 |
+  | 3 | `retailops_estimate_demand` | `HISTORICAL_MEAN=2.701111`，语义为 `PROVIDER_NORMALIZED_SALE_AMOUNT`；固定 FreshRetailNet train 快照 90/90 天覆盖、无缺失，数据历史末端距 `2026-11-30` 为 888 天 | 成功 |
+  | 4 | `retailops_measure_markdown` | 仅 `SIMULATED` 候选：折扣 CNY 0.50、建议价 CNY 6.50、直接成本 CNY 5.00、贡献 CNY 1.50；需业务审批，`executionAuthority=NONE` | 成功 |
+
+- 需求估算的来源为固定 `Dingdong-Inc/FreshRetailNet-50K` train 快照，revision `c374e85975c82816c495acfa904cc55ab14a47d3`，窗口 `2024-03-28` 至 `2024-06-25`。这是供应方归一化销售额，不是实体销量；完整覆盖不代表数据新鲜，也不代表线上门店实况。临期测算没有真实价格/成本输入，不执行调价。
+- 四项调用及结果均在同一 Node Durable 原生 SQLite 中留存，包含 11 条 durable entry、9 条 task 记录及一个 submission；模型事件中的模型 ID 为 `deepseek-flash`，工具结果按上述顺序回流。Native Trace 路径：`/home/szz_user/.local/state/opendot-retailops-r13/retail-04/app/data/db/durable-sessions/8c2c90bb-9bfc-41e9-b0a4-7fab29882aee.sqlite`。产品数据库有 3 条已完成 Product Input、3 条结果与来源记录；`usage_records` / `usage_events` 仍为 0，实际用量由独立零售预算账本留存。没有访问或记录凭据。
+- **最终摘要失败：** 工具链后的模型总结请求同样返回 `stopReason=length`、`output=256`，只有 `thinking` 块，没有可见最终文本。随后一次独立、只使用上述实际结果的短摘要请求也达到相同上限，未产生可见文本。该补充请求不调用业务工具；其真实用量计入同一实例账本。不得用人工整理的本回执冒充模型最终回复。
+- **预算与计量：** 隔离实例的单一持久账本 `/home/szz_user/.local/state/opendot-retailops-r13/retail-04/app/data/db/retailops/retail-04/model-budgets/instance.json` 共记录 7 次真实 Provider 请求，均为 `confirmed`，无 `reserved/dispatched/uncertain` 项、无诊断记录；含第一次失败请求、四轮工具调用链及两轮最终文本尝试。按策略口径 `input + cacheRead + cacheWrite` 计量输入为 12,993 / 20,000，输出为 1,154 / 4,000，请求为 7 / 12；没有自动重试。SDK 每次给出的 `usage.cost` 为 0，不能据此认定供应商未计费，实际金额记为 **UNKNOWN**。
+- fixture 数据库 SHA-256 前后均为 `a7d16c1e336e5f51ea490e9c704170fecfad6528ce984bd2dbdb0094d16383c3`，数据未变。本轮真实运行未修改 Runtime、工具权限、依赖、数据库结构或原测试。
+- 剩余必需项：取得真实模型的可见最终分析文本，并核对完整的产品入口终态与审计回执。由于 256 Token 上限下连续两次最终文本尝试均耗尽额度，本轮停止调用，保留 PARTIAL；不重置预算，不将真实工具调用证据扩大成完整经营分析 PASS。
