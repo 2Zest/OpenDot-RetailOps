@@ -1,6 +1,6 @@
 # RETAIL-00B-04V R13：执行范围冻结
 
-状态：N0 完成；R13 已授权确定性产品集成测试。真实模型调用须另行冻结预算并取得确认。
+状态：N0 完成；R13 确定性双角色集成通过；真实模型阶段为 PARTIAL，Reviewer 子任务在任何模型请求前进入 uncertain。Issue #18 继续 OPEN / IN_PROGRESS。
 
 ## 基线与依赖
 
@@ -35,3 +35,7 @@
 - 隔离 Provider UI 核验 URL https://api.deepseek.com/anthropic、模型 deepseek-flash 和已保存的输出上限 256；密钥未读取。
 - 群组角色授权最小化为 Miniclaw 3 次 + Reviewer 1 次，两者仅有空工具能力列表，工作区读取与私有成果创建均未授权。
 - 本轮产品入口的两次发送均在 Handoff 建立前被服务端拒绝；回读数据库为 0 用户消息、0 Handoff、0 模型请求。此为产品入口阻塞，不修改原验收条件；先诊断具体拒绝原因，不作第三次重复提交。
+
+## R13 真实运行终态补充（2026-11-30）
+
+较早的“尚未创建 Handoff / 不作第三次重复提交”是当时拒绝阶段的历史状态，不能替代后续本次授权运行。随后用户批准独立 DeepSeek 预算及 1 次 Reviewer grant。两次主角色请求均实际完成；Reviewer 请求数仍为 0/1。主角色用量与费用可核验范围、Reviewer recovery blocked、子 Handoff uncertain 及禁止重试的证据详见 docs/retailops/acceptance/RETAIL-00B-04V.md 的 R13 收口节。未改变原任务契约、Runtime 或测试范围；验收结论仍 PARTIAL。

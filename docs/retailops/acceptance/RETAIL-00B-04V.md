@@ -1,6 +1,6 @@
 # RETAIL-00B-04V：独立风控 Handoff 验收回执
 
-当前结论：IN_PROGRESS；R13 双角色合成集成通过，真实 Provider 与 256 输出上限已在隔离 UI 核验，#18 预算已批准；两次产品入口发送均被服务端拒绝，未创建 Handoff、未发起模型请求，实际双角色 Handoff 仍未验收。
+当前结论：PARTIAL / IN_PROGRESS；R13 双角色合成集成通过，真实 Provider 与 256 输出上限已在隔离 UI 核验；两次真实主角色 Handoff 已完成，但独立 Reviewer 子 Handoff 在模型调用前进入 uncertain，真实双角色回流未通过。
 
 ## N0 基线
 
@@ -48,3 +48,17 @@
 - 用户批准的预算为最多 4 次上游请求、输入 Token 估算 8,000、输出 1,024、每请求最多 256 输出 Token、零自动重试；按实际代码 src/personal-agent/metered-model-api.ts 的 maxRetries: 0 核验。隔离群组 R13 Isolated Handoff 的 Node Durable 授权已回读：Miniclaw 3 次、Reviewer 1 次、各 60 分钟，两个 tool_capabilities 均为 []；不授予工作区读取或私有成果创建。总请求许可不超过 4。
 
 - 两次通过群聊产品入口向 @Miniclaw 提交同一合成算术任务，均收到“服务端拒绝了操作”提示；刷新页面并再次核验权限/成员范围后仍拒绝。界面未提供错误码。只读 SQLite 回读确认该群 message_count=0、无用户消息、无 Handoff；请求尚未进入模型，调用数与 token 用量均未消耗。未启用“开启群聊讨论”，也未以普通群聊代替原生 Handoff。当前停止重复尝试，需先从服务端确定拒绝码/前置条件。
+
+## R13 真实 DeepSeek 双角色收口（2026-11-30）
+
+**结论：PARTIAL；Issue #18 保持 OPEN / IN_PROGRESS。** 本节追加后续证据，不覆盖上方较早的运行快照。预算授权与原执行契约不变；未重置账本、未重试 uncertain 子任务。
+
+- 用户批准的独立上限为 4 次请求、输入估算 8,000 Token、输出 1,024 Token、每次最多 256 Token、零自动重试。实际仅有两个父/主角色上游请求；Reviewer 授权 1 次、有效 60 分钟、tool_capabilities=[]，未发出模型请求。预算不是 Provider 强制金额上限。
+- 隔离实例 127.0.0.1:39482，Provider UI 回读为 DeepSeek Anthropic https://api.deepseek.com/anthropic / deepseek-flash。密钥未读取、输出或写入报告。调用使用真实 Provider 与原 Node Durable/Handoff 产品入口，不是合成 Provider。
+- 第一个主角色 Handoff ebdd79f4-459f-4b9f-9234-3b530b74ec20 completed；session b29ccf22-65c7-412d-8319-a5d96fe15112，Submission 9 / Task 10，model_attempts=1。Pi 记录用量 input 432、output 256、cache read/write 0、reasoning 256、total 688；stopReason=length / 原始 max_tokens，未形成可用文本答案，故不计为业务成功。
+- 第二个主角色 Handoff b4f6a197-3e98-4e1e-a55b-dd8023a0fa45 completed；session 867ffb1f-883f-4ebc-a66d-fda5a8e26349，Submission 9 / Task 10，model_attempts=1。真实模型返回结构化内容 {"coverageDays":4,"source":"SIMULATED"}；Pi 记录 input 364、output 98、cache read/write 0、reasoning 84、total 462，stopReason=stop。该步骤无工具调用，因此只能证明主角色真实模型调用与结构化结果生成，不能证明跨角色审查。
+- 两次合计实际记录 input 796、output 354（其中 reasoning 340），缓存 Token 为 0。Pi usage 的 cost 字段为 0，且隔离主数据库没有匹配的 usage_records / usage_events；这不是供应商账单确认，实际费用记为 UNKNOWN。历史/未知费用保持 UNKNOWN。
+- 子 Handoff 70b2a513-ea57-4fb2-947b-1b4b33846271，parent=b4f6a197-3e98-4e1e-a55b-dd8023a0fa45，target 为独立 Reviewer profile/session 642f5bf6-37fa-42bc-857d-35f2a933787b，当前状态 uncertain，model_attempts=0；无 product_session_inputs、Submission、Task 或 Durable conversation。Product Runtime 为 blocked；专属服务重启日志只报告 Durable Session recovery 因 ownership/configuration 被阻断，未持久化更细异常。Reviewer UI 回读为“结果待核对”，模型请求 0/1。没有 Reviewer 模型调用或角色结果回流证据。
+- 已完成主角色的实际调用未重复；子任务没有被重试、清除或重置。用户批准的一次 Reviewer 授权保持原额度，不因重启重新计数。两个角色 Runtime grants 的工具能力均为空；无工作区读取或成果写入授权。
+- 证据位置：隔离消息库 /home/szz_user/.local/state/opendot-retailops-r13/handoff-04v/data/db/messages.db；两个主角色原生记录分别位于 data/db/durable-sessions/b29ccf22-65c7-412d-8319-a5d96fe15112.sqlite 与 data/db/durable-sessions/867ffb1f-883f-4ebc-a66d-fda5a8e26349.sqlite。只读取状态、ID、用量与终态字段；未导出请求正文或密钥。
+- 原确定性双角色合成测试仍为 1/1；相关六文件定向套件历史为 30/30，build、typecheck、docs:check 与 diff check 在前次提交通过。本次只读核验没有改 Runtime 或测试。真实调用未证明 Reviewer 自主运行、真实角色调用/结果回流、错误/超时/取消/重复 Handoff 的真实 Provider 行为；#18 不得标 DONE。
