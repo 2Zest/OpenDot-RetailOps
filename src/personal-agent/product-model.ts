@@ -150,6 +150,16 @@ export function selectNewProductRuntime(
   prompt = '',
   access?: ProductModelAccess,
 ): RuntimeSelection {
+  const retailOpsValidationMode =
+    process.env.MINICLAW_RETAILOPS_VALIDATION_MODE;
+  if (
+    retailOpsValidationMode !== undefined &&
+    retailOpsValidationMode !== 'false' &&
+    retailOpsValidationMode !== 'true'
+  )
+    throw new Error('RetailOps validation mode configuration rejected');
+  if (retailOpsValidationMode === 'true' && requested !== 'node-durable')
+    throw new Error('RetailOps validation requires explicit Node Durable');
   if (requested === 'local-pi') return { kind: 'pi-coding-agent' };
   if (requested === 'cloudflare-durable') {
     if (process.env.MINICLAW_CLOUD_RUNTIME !== 'true')
