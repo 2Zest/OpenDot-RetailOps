@@ -428,7 +428,9 @@ Durable Validation ledger 对 usageEvidence=invalid 不再同时归类为 usage_
 
 ### 验证结果
 
+- npm run build:all：退出码 0；Web 构建有大于 500 KB chunk 提示，不影响构建成功。
 - npm run typecheck：退出码 0。
+- npm run docs:check：297 篇 Markdown 通过，退出码 0；git diff --check origin/develop/retailops...HEAD：退出码 0。
 - npm test -- --run tests/metered-model-api-anthropic-diagnostics.test.ts tests/durable-validation-budget.test.ts tests/product-model-metering.test.ts tests/host-observability.test.ts tests/retailops-tool-authorization.test.ts tests/retailops-product-tools.test.ts：6 文件、43/43 通过，退出码 0；包含产品入口 8 次合成 Provider 请求及零售预算账本断言。
 - npm --prefix apps/retailops test：20 文件、202/202 通过，退出码 0。
 - npm test -- --run：退出码 1；575 文件中 554 通过、8 失败、13 skipped；3984 项中 3936 通过、4 失败、44 skipped。失败文件：
