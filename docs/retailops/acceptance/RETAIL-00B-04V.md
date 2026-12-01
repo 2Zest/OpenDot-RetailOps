@@ -84,3 +84,16 @@
 - **权限与重试：** 新 Reviewer Grant 为 Node Durable、`max_model_attempts=1`、`tool_capabilities=[]`；Handoff progress 和原生记录均无工具调用，Native Trace `tool_calls=[]`。Runtime 固定输出上限为 256，实际 output 102；SDK 自动重试为 0。R14 授权上限为单次真实请求、输入估算 8,000、输出 256，本次观测值在授权预算内。注意 Grant 的 `max_model_attempts` 是单个 Handoff 上限，不是跨 Handoff 累计计数；本轮只提交了这一个新子任务，后续不继续真实调用。授权自动到期时间为 2026-12-01T14:44:46Z。
 - **旧 uncertain 保留：** R13 子任务 `70b2a513-ea57-4fb2-947b-1b4b33846271` 仍为 `uncertain`、`model_attempts=0`，Submission/Task/result 均为空；其 Runtime 仍 `blocked`。R14 新 Grant、新 Session 和新成功结果未修改该旧 Handoff 记录，也未将旧失败改写为成功。
 - **剩余边界：** 真实 Analyst 与独立 Reviewer 的成功结果回流已得到证据；双角色隔离、无工具授权、重复委派幂等、取消/暂停/不确定状态等其余控制由合成产品集成套件验证，不宣称这些异常情景均经过真实模型验证。全量测试历史和 R13 UNKNOWN 费用仍按原回执保留。
+
+## R15 container Workspace 授权负向回归（2026-12-01）
+
+**结论：四项新增授权路径负向用例通过；PR #103 提交最终 Review。** 本轮只修改测试和验收文档，不改 Runtime、权限策略、数据库结构或原有断言，不发送模型请求。
+
+- **N0 与范围：** 基线为 PR #103 审查 HEAD `a167d5b134d475efbda596d68455fcc861e54eb5`。新增授权回归仅修改 `tests/bot-handoffs.test.ts`；使用临时 SQLite、测试用户、合成 Provider 配置和容器/Host Workspace，不访问外部 Provider，也不创建活动模型调用。
+- **Grant 撤销：** 通过正式 Grant 轮换撤销已绑定 Handoff 的旧 Grant，再经 `ProductRuntimeService.submit()` 验证执行拒绝；没有新增 Product Input，模型尝试数保持 0。
+- **Handoff 来源不合法：** 删除专属 Session 的 Handoff 来源标记，经 `ProductRuntimeService.authorize()` 验证容器 Workspace 不会退回普通 Host/Container 会话权限；无 Product Input。
+- **Provider/config fingerprint 不一致：** 创建 Session 后变更固定测试 Provider 的模型身份，再执行 Product Runtime 授权，验证与冻结 fingerprint 不匹配时拒绝；用例结束恢复测试 Provider 配置。
+- **Host Workspace 缺少 Host 权限：** 在服务端执行期间将测试 owner 降为 member，使用容器锚点避免依赖 Host 权限的 Group 查找，验证目标 Host Workspace 的 Durable 授权仍拒绝；结束后恢复隔离测试用户角色。
+- **既有覆盖：** 原有 store 测试已覆盖来源/成员/Grant 绑定和撤销，产品模型测试已覆盖容器与 Host 模式配置差异；本节新增覆盖专门针对 R14 `ProductRuntimeService.authorize()` 的 Handoff-container 分支。
+- **验证：** `npm run build` 退出码 0；`npm run typecheck` 退出码 0；六文件 Handoff 定向组合（`bot-handoffs`、`bot-handoff-two-role-http`、`bot-handoff-http`、`bot-handoff-controls`、`bot-handoff-security`、`bot-handoff-recovery`）6 文件 / 34 项通过，退出码 0；`npm run docs:check` 299 篇通过；新增测试文件 Prettier 检查通过；`git diff --check` 通过。
+- **边界：** 四项均为隔离 SQLite 的确定性授权测试，不是新的真实模型或 Docker 运行证据。真实 Analyst → Reviewer 证据和 R13 uncertain/UNKNOWN 历史按 R14 原样保留；Issue #18 保持 OPEN / REVIEW。
