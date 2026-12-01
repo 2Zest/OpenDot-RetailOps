@@ -1,6 +1,6 @@
 # RETAIL-04 R13：真实业务工具验收
 
-当前状态：真实 DeepSeek 已在 Product Runtime Node Durable 会话中自主调用并取得四项零售工具结果；因最终文本响应触及单次 256 Token 上限而没有可见最终分析，整体验收为 PARTIAL。Issue #25 保持 OPEN / IN_PROGRESS。
+当前状态：原 RETAIL-04 零售只读工具接入契约已具备 PASS 证据，建议主控批准 PR #104 并在合并后将 #25 关闭。Issue #25 仍为 OPEN / IN_PROGRESS，等待审批与合并。256 Token 上限下最终业务分析文本仍失败；这不等同于工具层失败，也不证明 #27 经营分析 Agent 已通过。
 
 本文件较早的日期小节记录其发生时的真实状态，保留作历史快照；以文末最新运行记录为当前验收结论。
 
@@ -107,3 +107,24 @@
 - **预算与计量：** 隔离实例的单一持久账本 `/home/szz_user/.local/state/opendot-retailops-r13/retail-04/app/data/db/retailops/retail-04/model-budgets/instance.json` 共记录 7 次真实 Provider 请求，均为 `confirmed`，无 `reserved/dispatched/uncertain` 项、无诊断记录；含第一次失败请求、四轮工具调用链及两轮最终文本尝试。按策略口径 `input + cacheRead + cacheWrite` 计量输入为 12,993 / 20,000，输出为 1,154 / 4,000，请求为 7 / 12；没有自动重试。SDK 每次给出的 `usage.cost` 为 0，不能据此认定供应商未计费，实际金额记为 **UNKNOWN**。
 - fixture 数据库 SHA-256 前后均为 `a7d16c1e336e5f51ea490e9c704170fecfad6528ce984bd2dbdb0094d16383c3`，数据未变。本轮真实运行未修改 Runtime、工具权限、依赖、数据库结构或原测试。
 - 剩余必需项：取得真实模型的可见最终分析文本，并核对完整的产品入口终态与审计回执。由于 256 Token 上限下连续两次最终文本尝试均耗尽额度，本轮停止调用，保留 PARTIAL；不重置预算，不将真实工具调用证据扩大成完整经营分析 PASS。
+
+
+## R14 原始工具契约验收矩阵（2026-12-01）
+
+本矩阵按 docs/retailops/initial-plan-v0.2/issues/RETAIL-04.md、plans/RETAIL-04-PLAN.md 的工具层范围复核。它不把 #27 的经营分析 Agent 能力合并到 #25 的验收里。
+
+| 原始契约节点 | 结果 | 可复核证据与边界 |
+|---|---|---|
+| N1 参数、结果、来源与时效 | PASS | 四个工具有明确 schema；商品/批次返回 Evidence 与来源时间；需求估算绑定固定 FreshRetailNet revision、窗口和覆盖数，并标为 PROVIDER_NORMALIZED_SALE_AMOUNT；SIMULATED 临期测算注明模拟来源与无执行权。数据快照距运行日 888 天，已明示为陈旧历史数据，不冒充在线库存或实体销量。 |
+| N2 原授权路径及实际工具目录 | PASS | Product Runtime 以精确四工具 allowlist 注册。已验收 Product 入口的管理员、门店/实体 allowlist 与撤权边界；实际工具集合不含 Shell、任意 SQL、MCP、采购或调价执行能力。专属模式禁用 Mem0 上下文读写。 |
+| N3 真实运行与 Trace | PASS | 固定 DeepSeek deepseek-flash 通过正式 Node Durable Product Runtime 自主依次调用 retailops_get_product、retailops_get_batch、retailops_estimate_demand、retailops_measure_markdown。四个 Native Tool Result 均 isError=false，调用顺序、工具结果、Evidence 与原生会话记录已保存；7 次真实请求均为 confirmed。 |
+| N4 拒绝测试及无写能力 | PASS | 包级 schema/授权与 Product Runtime 定向测试覆盖正常读取、非法参数、未知/越权实体、无门店 allowlist、管理员撤权、执行中的撤权、缺失/时效错误、取消/超时及 SIMULATED 快照绑定。模型可见能力无写工具；markdown 返回候选方案且 executionAuthority=NONE。Fixture SHA-256 前后相同。合成负向测试与真实模型正向调用分开记录。 |
+| N5 定向工程回归 | PASS（范围限定） | npm --prefix apps/retailops test：20 文件 / 202 项通过；RetailOps Product Runtime 与授权入口定向测试历史为 2 文件 / 3 项通过；相关 build/typecheck/docs 检查在既有回执中记录通过。根全量测试没有在 R14 重跑；既有全量失败与未分类项仍按 RETAIL-04.md 原记录保留，不称为全量通过。 |
+| N6 独立 Review 与合并 | PENDING | PR #104 当前仍为 Draft、未合并；Issue #25 保持 OPEN / IN_PROGRESS。待主控及用户批准本矩阵后才可转 Ready；合并后再同步 DONE/CLOSED 并核对 #27 依赖。 |
+
+### 工具层与 #27 边界
+
+- **#25 工具层结论：** 原始 Issue 要求真实工具可调用、最小服务端授权、写能力不可用、故障有结构化结果并保留验收证据。上述矩阵覆盖这些要求；原契约没有要求模型必须生成完整经营决策摘要。因此建议以工具层范围收口 #25，等待审查及合并。
+- **最终摘要失败仍保留：** R13 真实调用链后续摘要及独立短摘要均以 stopReason=length 达到每请求 256 Token 上限，没有可见最终文本。此失败不从历史中删除，也不由人工编写的验收报告替代模型回复。预算用量保持 7/12 次、输入 12,993/20,000、输出 1,154/4,000；费用仍为 UNKNOWN，没有重置预算或再次调用。
+- **#27 尚未验收：** 临期/非临期业务推理、模型自主选择不同工具路径、结构化经营决策、跨结果 Evidence 引用、缺数据拒绝和代码层决策约束均属于 #27 的经营分析 Agent 范围。R14 未启动 #27，也不把上面的工具调用解释为经营决策成功。
+- **批准后操作：** 当前不改变 PR Draft 状态、Issue 标签/状态或 Project 列；等待主控与用户批准收口建议。获批后才把 PR #104 标为 Ready；合并后执行 #25 DONE/CLOSED 和依赖回读。
