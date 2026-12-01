@@ -1,6 +1,6 @@
 # RETAIL-00B-04V：独立风控 Handoff 验收回执
 
-当前结论：PARTIAL / IN_PROGRESS；R13 双角色合成集成通过，真实 Provider 与 256 输出上限已在隔离 UI 核验；两次真实主角色 Handoff 已完成，但独立 Reviewer 子 Handoff 在模型调用前进入 uncertain，真实双角色回流未通过。
+当前结论：R14 已在修复后的 Product Runtime 中完成真实 Analyst → Reviewer Handoff 普通路径，Reviewer 一次真实模型请求返回 PASS，子任务 completed。R13 旧 uncertain 子任务、费用 UNKNOWN 及失败历史均保留；异常控制的确定性产品测试通过，未以真实模型验证所有异常路径。Issue #18 尚未关闭，等待主控审查。
 
 ## N0 基线
 
@@ -63,7 +63,7 @@
 - 证据位置：隔离消息库 /home/szz_user/.local/state/opendot-retailops-r13/handoff-04v/data/db/messages.db；两个主角色原生记录分别位于 data/db/durable-sessions/b29ccf22-65c7-412d-8319-a5d96fe15112.sqlite 与 data/db/durable-sessions/867ffb1f-883f-4ebc-a66d-fda5a8e26349.sqlite。只读取状态、ID、用量与终态字段；未导出请求正文或密钥。
 - 原确定性双角色合成测试仍为 1/1；相关六文件定向套件历史为 30/30，build、typecheck、docs:check 与 diff check 在前次提交通过。本次只读核验没有改 Runtime 或测试。真实调用未证明 Reviewer 自主运行、真实角色调用/结果回流、错误/超时/取消/重复 Handoff 的真实 Provider 行为；#18 不得标 DONE。
 
-## R14 Reviewer Container Workspace 故障修复（2026-12-01）
+## R14 Reviewer Container Workspace 故障修复及真实验收准备快照（2026-12-01）
 
 **结论：合成产品入口回归通过；真实双角色 Handoff 仍未通过，Issue #18 保持 OPEN / IN_PROGRESS。** 本节保留原 Reviewer 子任务 uncertain 状态及 R13 真实调用记录，不重试、不清除旧账本。
 
@@ -71,5 +71,16 @@
 - **代码路径证据：** `ProductRuntimeService.authorize()` 原先只将 `bot_group_dot_sessions` 的 Group Dot 来源标记视作可信 container Workspace 上下文；Bot Handoff 的不可变来源标记另存于 `bot_handoff_session_origins`，因此有效 Reviewer 被错误地落入普通会话 Host 权限分支。另一个独立拒绝点在 `createProductModels()`：`allowContainerWorkspace` 只检查 Group Dot 来源，导致 Handoff 产品 Session 的 container Provider 配置无法解析。
 - **最小修复：** Runtime 现在在允许 Handoff 使用 container Workspace 前，通过 `assertBotHandoffAuthority()` 重新验证服务端来源、Owner、目标成员、Profile、Workspace、Grant、Provider/config fingerprint 与授权状态；模型配置仅在 Group Dot 或真实 Handoff 来源存在时接受 container Workspace。Handoff Service 与 Durable 恢复日志使用脱敏 allowlist reason code，区分来源/权限、Workspace 和配置身份错误，不记录密钥或请求正文。没有放宽 Grant、增加工具权限、修改数据库结构或绕过 Owner/Member 检查。
 - **确定性复现与回归：** 更新 `tests/bot-handoff-two-role-http.test.ts`，在隔离测试数据库将独立 Reviewer Workspace 固定为 `container`，通过正式 Group/Handoff API、原 Node Durable/Pi Harness 和合成 HTTP Provider 验证 Analyst 与 Reviewer 各自完成一次 Handoff；Reviewer 仍只有空工具 Grant，身份/Session 分离、payload digest、重复 delegation 幂等和上下文隔离断言均保留。没有 mock 掉授权、Handoff 或 Runtime。`npm run build`、`npm run typecheck`：退出码 0；六文件定向套件（`tests/bot-handoff-two-role-http.test.ts`、`tests/bot-handoff-http.test.ts`、`tests/bot-handoff-controls.test.ts`、`tests/bot-handoff-security.test.ts`、`tests/bot-handoff-recovery.test.ts`、`tests/bot-handoffs.test.ts`）：退出码 0，6 文件 / 30 项通过。`npm run docs:check`：退出码 0，299 个 Markdown 文件；修正报告末尾空行后 `git diff --check` 退出码 0。全仓 `npm run format:check` 退出码 1，Prettier 报告 218 个文件；本次修改的 Handoff Service 与集成测试定向 Prettier 检查通过。`product-runtime.ts` 定向格式检查也失败，且在 R14 基线 `be2c71c` 上同样失败；未对该大文件做全量格式重写。
-- **真实验收边界：** R14 未发出任何真实 Provider 请求。R13 Reviewer uncertain 子任务及原数据库记录完整保留；此前真实预算记录不重置、不重放。合成测试只证明产品入口可在有效 Handoff Grant 下建立 container Workspace Runtime，不证明 DeepSeek Reviewer 成功、真实角色结果回流或失败/超时/取消/重复 Handoff 的真实模型行为。
-- **预算与授权回读（2026-12-01）：** 用户已批准独立新预算：最多 1 次上游请求、输入估算不超过 8,000 Token、输出最多 256 Token、零自动重试；固定 DeepSeek Provider，空工具 Grant。此为本地预算，不是供应商强制费用上限。UI 授权后数据库当前只有一条有效 Reviewer Grant：Node Durable、max attempts=1、`tool_capabilities=[]`、有效至 2026-12-01T14:44:46Z；同一时段前面产生的三个授权记录均已被后续授权撤销，没有模型调用与其关联。旧 `uncertain` 子任务仍为 `model_attempts=0`、无 Submission/Task，未清除、重试或重置。尚未创建新 Reviewer 子任务，也未发送模型请求。
+- **真实验收边界（准备阶段快照）：** 写入本节时尚未发出真实 Provider 请求。R13 Reviewer uncertain 子任务及原数据库记录完整保留；此前真实预算记录不重置、不重放。合成测试当时只证明产品入口可在有效 Handoff Grant 下建立 container Workspace Runtime；后续真实调用结果见下节。
+- **预算与授权回读（准备阶段快照，2026-12-01）：** 用户批准独立新预算：最多 1 次上游请求、输入估算不超过 8,000 Token、输出最多 256 Token、零自动重试；固定 DeepSeek Provider，空工具 Grant。此为本地预算，不是供应商强制费用上限。首次 UI 授权回读为一条有效 Reviewer Grant：Node Durable、max attempts=1、`tool_capabilities=[]`、有效至 2026-12-01T14:44:46Z；之后由本次验收创建的新 Handoff 使用该 Grant。此前三个授权记录已撤销且没有模型调用。旧 `uncertain` 子任务仍为 `model_attempts=0`、无 Submission/Task，未清除、重试或重置。
+
+## R14 真实 Reviewer Handoff 收口（2026-12-01）
+
+**真实双角色普通路径：PASS；Issue #18 保持 OPEN，提交主控 Review。** 本节仅记录新建子任务的一次真实调用，原 R13 uncertain 子任务不重试、不清除。
+
+- **创建与恢复：** 群主从已完成的真实 Analyst Handoff `b4f6a197-3e98-4e1e-a55b-dd8023a0fa45` 创建新的 Reviewer 子任务 `fd38ae39-45a0-42c5-b620-a2ac2b5f31d8`，目标为独立 Reviewer，父子关系和 payload/result digest 持久化。新子任务起初为 `pending`，同一 Node Durable Session `ef083ba8-2e99-4dbe-b415-d825529056f6` 持久化为 `provisioning`；当时 `model_attempts=0`、无 Product Input/Submission/Task。只读检查确认隔离服务进程加载的是修复前的 dist 构建。确认没有请求在途后，仅重启专属 39482 loopback 服务；健康检查 HTTP 200，原子任务随后在原 Session 中恢复并完成，没有重发委派、重置账本或建立第二 Session。
+- **真实结果：** Handoff 状态 `completed`，`model_attempts=1`；Product Input 为 completed，Native Submission `9`、Task `10`，Product Runtime 回到 `ready`。Reviewer 实际回复：`PASS。12÷3=4，且结果保留 source=SIMULATED。` 该结果只核验给定合成输入，未新增业务事实，也未访问真实门店数据。
+- **Provider 与用量：** 隔离 UI 已核验 DeepSeek Anthropic 兼容 Base URL 与 `deepseek-flash`；Native Pi 记录 `api=anthropic-messages`、model `deepseek-flash`、stopReason `stop` / `end_turn`。本轮一条真实模型请求：input 649、output 102、cache read/write 0、reasoning 81（包含在 output 中）、total 751。SDK cost 字段为 0，不代表实际未计费；实际费用仍为 **UNKNOWN**。主 SQLite 的 `usage_records` / `usage_events` 没有此 Session 的计量行，Pi Durable 原生记录是本轮 Token 用量证据。未读取或记录 API Key。
+- **权限与重试：** 新 Reviewer Grant 为 Node Durable、`max_model_attempts=1`、`tool_capabilities=[]`；Handoff progress 和原生记录均无工具调用，Native Trace `tool_calls=[]`。Runtime 固定输出上限为 256，实际 output 102；SDK 自动重试为 0。R14 授权上限为单次真实请求、输入估算 8,000、输出 256，本次观测值在授权预算内。注意 Grant 的 `max_model_attempts` 是单个 Handoff 上限，不是跨 Handoff 累计计数；本轮只提交了这一个新子任务，后续不继续真实调用。授权自动到期时间为 2026-12-01T14:44:46Z。
+- **旧 uncertain 保留：** R13 子任务 `70b2a513-ea57-4fb2-947b-1b4b33846271` 仍为 `uncertain`、`model_attempts=0`，Submission/Task/result 均为空；其 Runtime 仍 `blocked`。R14 新 Grant、新 Session 和新成功结果未修改该旧 Handoff 记录，也未将旧失败改写为成功。
+- **剩余边界：** 真实 Analyst 与独立 Reviewer 的成功结果回流已得到证据；双角色隔离、无工具授权、重复委派幂等、取消/暂停/不确定状态等其余控制由合成产品集成套件验证，不宣称这些异常情景均经过真实模型验证。全量测试历史和 R13 UNKNOWN 费用仍按原回执保留。
