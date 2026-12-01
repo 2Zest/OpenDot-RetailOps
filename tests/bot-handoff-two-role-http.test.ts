@@ -8,7 +8,9 @@ import {
 } from './helpers/bot-handoff-http-fixture.js';
 
 test('two independent Node Durable roles exchange frozen structured Handoff without widening grants (synthetic Provider)', async () => {
-  const fixture = await botHandoffHttpFixture();
+  const fixture = await botHandoffHttpFixture(undefined, {
+    ADMIN_HOST_ONLY_MODE: 'false',
+  });
   let database: Database.Database | undefined;
   try {
     fixture.setModel((_body, index) => ({
@@ -69,6 +71,12 @@ test('two independent Node Durable roles exchange frozen structured Handoff with
       }),
     );
     const reviewerId = created.profile.id as string;
+    const containerMode = await fixture.call(
+      '/api/groups/' + encodeURIComponent(created.jid),
+      'PATCH',
+      { execution_mode: 'container' },
+    );
+    expect(containerMode.status).toBe(200);
     let snapshot = await fixture.snapshot(groupId);
     snapshot = (
       await fixture.json<any>(
@@ -247,6 +255,10 @@ test('two independent Node Durable roles exchange frozen structured Handoff with
     database = new Database(path.join(fixture.root, 'data/db/messages.db'), {
       readonly: true,
     });
+    const reviewerWorkspace = database
+      .prepare('SELECT execution_mode FROM registered_groups WHERE jid=?')
+      .get(reviewer.workspaceJid) as { execution_mode: string } | undefined;
+    expect(reviewerWorkspace?.execution_mode).toBe('container');
     const grants = database
       .prepare(
         'SELECT profile_id,workspace_jid,tool_capabilities FROM bot_group_runtime_grants WHERE member_id IN (?,?) AND revoked_at IS NULL ORDER BY profile_id',

@@ -517,6 +517,35 @@ type ProductSubmissionReceipt = {
 type MemberSubmissionReceipt = Omit<ProductSubmissionReceipt, 'disposition'> & {
   disposition: 'submitted';
 };
+function durableRecoveryFailureReason(error: unknown): string {
+  if (error instanceof ProductRuntimeConflict) {
+    const known: Record<string, string> = {
+      'Session ownership unavailable': 'session_ownership_unavailable',
+      'Session runtime binding conflict': 'session_runtime_binding_conflict',
+      'Host execution permission revoked': 'host_execution_permission_required',
+      'Group Session authority changed': 'group_session_authority_changed',
+      'Runtime model or capability identity changed':
+        'provider_configuration_fingerprint_mismatch',
+      'Durable Session is blocked': 'durable_session_already_blocked',
+    };
+    return known[error.message] ?? 'product_runtime_conflict';
+  }
+  if (error instanceof BotGroupError) {
+    if (error.code === 'BOT_HANDOFF_AUTHORITY_UNAVAILABLE')
+      return 'handoff_grant_or_origin_mismatch';
+    return (
+      'bot_group_' + error.code.toLowerCase().replaceAll(/[^a-z0-9_]/g, '_')
+    );
+  }
+  if (error instanceof Error) {
+    if (error.message === 'Durable requires an authorized Host workspace')
+      return 'container_workspace_requires_trusted_session_origin';
+    if (error.message === 'Durable requires an owned workspace')
+      return 'workspace_owner_unavailable';
+  }
+  return 'unexpected_recovery_error';
+}
+
 export class ProductRuntimeService {
   private readonly updateListeners = new Set<
     (sessionId: string) => void | Promise<void>
@@ -1037,6 +1066,9 @@ export class ProductRuntimeService {
     const group = getRegisteredGroup(runtime.workspace_jid);
     const user = getUserById(runtime.owner_user_id);
     const groupOrigin = groupSessionOrigin(sessionId);
+    // Handoff Sessions have their own immutable server-created origin marker.
+    // Validate that grant before allowing its workspace's normal container mode.
+    const handoff = assertBotHandoffAuthority(sessionId);
     if (!group || !user)
       throw new ProductRuntimeConflict('Host execution permission revoked');
     if (groupOrigin) {
@@ -1049,7 +1081,10 @@ export class ProductRuntimeService {
       // container Workspace. A Host Workspace still requires Host authority.
       if (group.executionMode === 'host' && !canExecuteOnHost(user))
         throw new ProductRuntimeConflict('Host execution permission revoked');
-    } else if (group.executionMode !== 'host' || !canExecuteOnHost(user)) {
+    } else if (
+      !handoff &&
+      (group.executionMode !== 'host' || !canExecuteOnHost(user))
+    ) {
       throw new ProductRuntimeConflict('Host execution permission revoked');
     }
     if (runtime.goal_id) {
@@ -1060,13 +1095,12 @@ export class ProductRuntimeService {
     const model = productModelConfiguration(
       runtime.workspace_jid,
       runtime.provider_id,
-      { allowContainerWorkspace: !!groupOrigin },
+      { allowContainerWorkspace: !!groupOrigin || !!handoff },
     );
     if (model.fingerprint !== runtime.config_fingerprint)
       throw new ProductRuntimeConflict(
         'Runtime model or capability identity changed',
       );
-    const handoff = assertBotHandoffAuthority(sessionId);
     const groupCloud = getCloudPlacement(sessionId);
     const groupMarker =
       groupCloud &&
@@ -1362,7 +1396,11 @@ export class ProductRuntimeService {
         if (!identity) return undefined;
         return getHostObservability()?.model(identity);
       },
-      { allowContainerWorkspace: !!groupSessionOrigin(sessionId) },
+      {
+        allowContainerWorkspace:
+          !!groupSessionOrigin(sessionId) ||
+          !!handoffForProductSession(sessionId),
+      },
       deviceImages,
     );
     if (validationScope)
@@ -2529,10 +2567,13 @@ export class ProductRuntimeService {
           continue;
         }
         await this.reconcile(runtime.session_id);
-      } catch {
+      } catch (error) {
         blockProductRuntime(runtime.session_id);
         logger.warn(
-          { sessionId: runtime.session_id },
+          {
+            sessionId: runtime.session_id,
+            reason: durableRecoveryFailureReason(error),
+          },
           'Durable Session recovery blocked by ownership/configuration',
         );
       }

@@ -12,7 +12,9 @@
 
 ## 文件与运行冻结
 
-仅允许：本 Execution Plan、docs/retailops/acceptance/RETAIL-00B-04V.md、tests/bot-handoff-two-role-http.test.ts。禁止改 Runtime、路由、数据库、共享 helper、依赖、lockfile、既有断言、DAG 和生产权限。
+R14 诊断后冻结的最小范围：本 Execution Plan、docs/retailops/acceptance/RETAIL-00B-04V.md、src/personal-agent/product-runtime.ts、src/bot-groups/handoff-service.ts、tests/bot-handoff-two-role-http.test.ts。仅修复已证实的 Handoff 来源识别边界；不改路由、数据库结构、授权 Grant/角色能力、共享 helper、依赖、lockfile、既有断言或 DAG。
+
+R14 N0 证据：Reviewer Grant/Profile/Workspace owner、Provider ID、配置指纹及成员 revision 相互匹配；原始子 Handoff 是 `container` Workspace 中的有效 `node-durable` Grant，但持久 Runtime 在任何输入/Submission/Task 前变为 `blocked`，随后 Handoff 进入 `uncertain`（model_attempts=0）。代码将 `groupSessionOrigin()` 限定为 `bot_group_dot_sessions`，而 Handoff 的可信来源记录在 `bot_handoff_session_origins`；`ProductRuntimeService.authorize()` 因此把容器 Workspace Handoff 错当普通会话并要求 Host 权限。合成回归将专属 Reviewer Workspace 固定为 container 模式，验证原 Handoff Grant 才能授权，禁止扩大普通 Host/容器访问。
 
 测试复用正式 Product API/Node Durable/Pi Harness 与现有合成 HTTP fixture。临时 HOME、SQLite、Workspace、Session/Task、IPC、非敏感 fixture 均独立，loopback 动态端口，测试后只清理自身目录。不访问原 Home 或现有运行实例。
 
