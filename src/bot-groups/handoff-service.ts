@@ -16,6 +16,7 @@ import {
   listQueueControls,
 } from '../personal-agent/product-runtime-store.js';
 import { type ProductRuntimeService } from '../personal-agent/product-runtime.js';
+import { ProductRuntimeConflict } from '../personal-agent/product-runtime-store.js';
 import { logger } from '../logger.js';
 import { z } from 'zod';
 import {
@@ -63,6 +64,30 @@ import {
 
 /** Business association/projection only. The existing product service and Pi
  * Harness exclusively own execution, Inbox, replay, tools and checkpoints. */
+function safeHandoffFailureReason(error: unknown): string {
+  if (error instanceof BotGroupError)
+    return 'handoff_' + error.code.toLowerCase().replaceAll(/[^a-z0-9_]/g, '_');
+  if (error instanceof ProductRuntimeConflict) {
+    const known: Record<string, string> = {
+      'Session ownership unavailable': 'session_ownership_unavailable',
+      'Session runtime binding conflict': 'session_runtime_binding_conflict',
+      'Host execution permission revoked': 'host_execution_permission_required',
+      'Group Session authority changed': 'group_session_authority_changed',
+      'Runtime model or capability identity changed':
+        'provider_configuration_fingerprint_mismatch',
+      'Durable Session is blocked': 'durable_session_already_blocked',
+    };
+    return known[error.message] ?? 'product_runtime_conflict';
+  }
+  if (error instanceof Error) {
+    if (error.message === 'Durable requires an authorized Host workspace')
+      return 'container_workspace_requires_trusted_session_origin';
+    if (error.message === 'Durable requires an owned workspace')
+      return 'workspace_owner_unavailable';
+  }
+  return 'unexpected_runtime_error';
+}
+
 export class BotHandoffService {
   readonly discussions: GroupDiscussionService;
   private stopping = false;
@@ -230,7 +255,7 @@ export class BotHandoffService {
               code:
                 error instanceof BotGroupError
                   ? error.code
-                  : 'BOT_HANDOFF_RECONCILIATION_PENDING',
+                  : safeHandoffFailureReason(error),
             },
             'Bot Handoff retains original native identity',
           );

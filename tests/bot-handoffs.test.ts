@@ -15,9 +15,14 @@ const db = await import('../src/db.js');
 const groups = await import('../src/bot-groups/store.js');
 const handoffs = await import('../src/bot-groups/handoff-store.js');
 const product = await import('../src/personal-agent/product-runtime-store.js');
+const runtimeConfig = await import('../src/runtime-config.js');
+const productModel = await import('../src/personal-agent/product-model.js');
+const { ProductRuntimeService } =
+  await import('../src/personal-agent/product-runtime.js');
 const { BotHandoffService } =
   await import('../src/bot-groups/handoff-service.js');
-let chief = '';
+let chief = '',
+  authorityProviderId = '';
 const raw = () => new Database(path.join(root, 'db/messages.db'));
 const selected = vi.fn(() => ({
   configFingerprint: 'f'.repeat(64),
@@ -50,6 +55,38 @@ beforeAll(() => {
     db.assignWorkspaceAgentProfile(id, profile.id);
     if (id === 'alice') chief = profile.id;
   }
+  db.setRegisteredGroup('web:alice-handoff-auth', {
+    name: 'Handoff authorization fixture',
+    folder: 'alice-handoff-auth',
+    created_by: 'alice',
+    executionMode: 'container',
+    added_at: now,
+    is_home: false,
+  });
+  db.assignWorkspaceAgentProfile(
+    'alice-handoff-auth',
+    db.getOrCreateDefaultAgentProfile('alice').id,
+  );
+  db.setRegisteredGroup('web:alice-handoff-container-anchor', {
+    name: 'Handoff authorization container anchor',
+    folder: 'alice-handoff-container-anchor',
+    created_by: 'alice',
+    executionMode: 'container',
+    added_at: now,
+    is_home: false,
+  });
+  db.assignWorkspaceAgentProfile(
+    'alice-handoff-container-anchor',
+    db.getOrCreateDefaultAgentProfile('alice').id,
+  );
+  authorityProviderId = runtimeConfig.createProvider({
+    name: 'Handoff authorization fixture',
+    type: 'third_party',
+    anthropicBaseUrl: 'http://127.0.0.1:9/v1',
+    anthropicApiKey: 'fixture-only-never-sent',
+    anthropicModel: 'handoff-auth-model',
+    customEnv: { MINICLAW_MODEL_API: 'openai-completions' },
+  }).id;
 });
 afterAll(() => {
   db.closeDatabase();
@@ -139,6 +176,96 @@ function provision({
     },
   );
 }
+function createRuntimeAuthorityHandoff(
+  workspaceJid = 'web:alice-handoff-auth',
+) {
+  const group = groups.createBotGroup('alice', randomUUID(), {
+      name: 'Runtime authority fixture',
+      workspace_jid: 'web:alice-handoff-container-anchor',
+    }),
+    initial = groups.getBotGroupSnapshot('alice', group.group_id),
+    member = initial.members.find((row) => row.kind === 'bot')!;
+  if (member.scope_workspace_jid !== workspaceJid)
+    groups.patchBotGroupMember(
+      'alice',
+      group.group_id,
+      member.id,
+      randomUUID(),
+      {
+        scope_workspace_jid: workspaceJid,
+        expected_revision: initial.revision,
+      },
+    );
+  const message = groups.postBotGroupMessage(
+      'alice',
+      group.group_id,
+      randomUUID(),
+      { content: 'Bounded authorization fixture request' },
+    ),
+    handoff = handoffs.admitGroupMessageHandoffs(
+      'alice',
+      group.group_id,
+      message.message_id,
+    )[0]!,
+    snapshot = groups.getBotGroupSnapshot('alice', group.group_id),
+    target = snapshot.members.find((row) => row.id === member.id)!,
+    selected = productModel.productModelConfiguration(
+      workspaceJid,
+      authorityProviderId,
+      { allowContainerWorkspace: true },
+    );
+  const runtimeGrant = handoffs.grantBotRuntime(
+    'alice',
+    group.group_id,
+    target.id,
+    randomUUID(),
+    {
+      expected_revision: snapshot.revision,
+      expected_member_revision: target.revision,
+      runtime_kind: 'node-durable',
+      max_model_attempts: 1,
+      tool_capabilities: [],
+    },
+    () => ({
+      providerId: selected.id,
+      configFingerprint: selected.fingerprint,
+    }),
+  );
+  const bound = handoffs.bindBotHandoffSession('alice', handoff.id, provision);
+  return {
+    bound,
+    runtimeGrant,
+    groupId: group.group_id,
+    memberId: target.id,
+  };
+}
+function rotateRuntimeAuthorityGrant(groupId: string, memberId: string) {
+  const snapshot = groups.getBotGroupSnapshot('alice', groupId),
+    target = snapshot.members.find((row) => row.id === memberId)!,
+    selected = productModel.productModelConfiguration(
+      target.scope_workspace_jid!,
+      authorityProviderId,
+      { allowContainerWorkspace: true },
+    );
+  return handoffs.grantBotRuntime(
+    'alice',
+    groupId,
+    memberId,
+    randomUUID(),
+    {
+      expected_revision: snapshot.revision,
+      expected_member_revision: target.revision,
+      runtime_kind: 'node-durable',
+      max_model_attempts: 1,
+      tool_capabilities: [],
+    },
+    () => ({
+      providerId: selected.id,
+      configFingerprint: selected.fingerprint,
+    }),
+  );
+}
+
 test('explicit/default target admission has stable Handoff/request/payload identity and no implicit execution authority', () => {
   const created = fixture();
   expect(created.handoff).toMatchObject({
@@ -438,6 +565,70 @@ test('canonical absent origin accepts the product ledger null while foreign orig
   expect(() =>
     handoffs.assertBotHandoffSubmission(row.session_id!, randomUUID(), payload),
   ).toThrow('BOT_HANDOFF_INPUT_BINDING_CONFLICT');
+});
+
+test('container Handoff submission is fenced after its runtime grant is revoked', async () => {
+  const { bound, groupId, memberId } = createRuntimeAuthorityHandoff();
+  rotateRuntimeAuthorityGrant(groupId, memberId);
+  const source = JSON.parse(bound.payload) as { actor_name: string };
+  await expect(
+    new ProductRuntimeService().submit(bound.session_id!, bound.request_id, {
+      content: bound.payload,
+      sender: 'alice',
+      senderName: source.actor_name,
+      followUpBehavior: 'queue',
+    }),
+  ).rejects.toThrow('BOT_HANDOFF_AUTHORITY_UNAVAILABLE');
+  expect(product.listProductInputs(bound.session_id!)).toHaveLength(0);
+  expect(handoffs.getBotHandoff(bound.id)?.model_attempts).toBe(0);
+});
+
+test('a container Workspace cannot be authorized after its Handoff source marker is missing', () => {
+  const { bound } = createRuntimeAuthorityHandoff();
+  const connection = raw();
+  try {
+    connection
+      .prepare('DELETE FROM bot_handoff_session_origins WHERE session_id=?')
+      .run(bound.session_id);
+  } finally {
+    connection.close();
+  }
+  expect(() =>
+    new ProductRuntimeService().authorize(bound.session_id!),
+  ).toThrow('Host execution permission revoked');
+  expect(product.listProductInputs(bound.session_id!)).toHaveLength(0);
+});
+
+test('a container Handoff is blocked when the current Provider fingerprint differs from its frozen runtime identity', () => {
+  const { bound } = createRuntimeAuthorityHandoff();
+  try {
+    runtimeConfig.updateProvider(authorityProviderId, {
+      anthropicModel: 'changed-after-handoff',
+    });
+    expect(() =>
+      new ProductRuntimeService().authorize(bound.session_id!),
+    ).toThrow('Runtime model or capability identity changed');
+    expect(product.listProductInputs(bound.session_id!)).toHaveLength(0);
+  } finally {
+    runtimeConfig.updateProvider(authorityProviderId, {
+      anthropicModel: 'handoff-auth-model',
+    });
+  }
+});
+
+test('a Host Handoff Workspace still requires the owner Host execution privilege', () => {
+  const { bound } = createRuntimeAuthorityHandoff('web:alice');
+  const connection = raw();
+  try {
+    connection.prepare("UPDATE users SET role='member' WHERE id='alice'").run();
+    expect(() =>
+      new ProductRuntimeService().authorize(bound.session_id!),
+    ).toThrow('Host execution permission unavailable');
+    expect(product.listProductInputs(bound.session_id!)).toHaveLength(0);
+  } finally {
+    connection.prepare("UPDATE users SET role='admin' WHERE id='alice'").run();
+    connection.close();
+  }
 });
 
 function provisionCloudFixture(
