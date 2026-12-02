@@ -1953,11 +1953,12 @@ export class ProductRuntimeService {
         ...(scopedRetailOps
           ? {
               markdownSnapshotResolver: (request) => {
-                const permitted = analysisConfig
-                  ? analysisScopes.some((scope) =>
+                const authorizedScope = analysisConfig?.scopes.find((scope) =>
                     scope.batchId === request.batchId
                     && scope.policyId === request.policyId
-                    && scope.policyRevision === request.policyRevision)
+                    && scope.policyRevision === request.policyRevision);
+                const permitted = analysisConfig
+                  ? authorizedScope !== undefined
                   : !!validationScope
                     && validationScope.batchId === request.batchId
                     && validationScope.policyId === request.policyId
@@ -1973,6 +1974,7 @@ export class ProductRuntimeService {
                   policy,
                   asOf: request.asOf,
                   signal: request.signal,
+                  ...(authorizedScope ? { authorizedScope } : {}),
                 });
               },
             }

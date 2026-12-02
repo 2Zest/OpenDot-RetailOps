@@ -44,8 +44,8 @@
 | `npm run typecheck` | 退出码 0；根 TypeScript 与 personal-agent 类型检查通过 |
 | `npm run docs:check` | 退出码 0；303 个 Markdown 文件一致性检查通过 |
 | `git diff --check` | 退出码 0 |
-| `npm --prefix apps/retailops test -- --run test/unit/submit-analysis-draft.test.ts --reporter=dot` | 退出码 0；1 个文件、9/9 测试通过 |
-| `npm --prefix apps/retailops test`（R19） | 退出码 0；23 个文件、217/217 测试通过 |
+| `npm --prefix apps/retailops test -- --run test/unit/submit-analysis-draft.test.ts --reporter=dot` | 退出码 0；1 个文件、10/10 测试通过 |
+| `npm --prefix apps/retailops test`（R19） | 退出码 0；23 个文件、218/218 测试通过 |
 | `npm test -- --run --reporter=dot tests/retailops-analysis-runtime.test.ts tests/durable-validation-budget.test.ts tests/pi-durable-runtime.test.ts` | 退出码 0；3 个文件、26/26 测试通过 |
 | `npm run typecheck`（R19） | 退出码 0 |
 | `npm run build:all`（R19） | 退出码 1；Backend 与 Web build 通过，Agent Runner 在 `container/agent-runner/src/runtime/pi/pi-runtime.ts:209` 报 TS2322：Pi AI model 类型不兼容。调查到根依赖 `@earendil-works/pi-ai@1.3.0` 与 Pi Coding Agent 0.84.2 的嵌套 `pi-ai@0.84.2` 类型并存；本次未改依赖或 Runner 源码。 |
@@ -68,7 +68,7 @@
 
 ## 未完成与结论
 
-真实模型动态规划、两种情景差异、真实 Evidence 时效拒绝和完整业务分析质量尚未验收；根仓库 `build:all` 与全量测试均未通过，且全量失败尚未完成基线归因。N1/N2 的合成工程节点为 PASS；R19 RetailOps 包级回归 217/217、Agent/预算/Durable 定向回归 26/26 通过。RETAIL-06 整体保持 IN_PROGRESS，不能据此标记 Issue DONE 或解锁 #28。
+真实模型动态规划、两种情景差异、真实 Evidence 时效拒绝和完整业务分析质量尚未验收；根仓库 `build:all` 与全量测试均未通过，且全量失败尚未完成基线归因。N1/N2 的合成工程节点为 PASS；R19 RetailOps 包级回归 218/218、Agent/预算/Durable 定向回归 26/26 通过。RETAIL-06 整体保持 IN_PROGRESS，不能据此标记 Issue DONE 或解锁 #28。
 
 ## R19 安全收口及 N3 真实验收准备
 
@@ -77,7 +77,7 @@ R19 在既有 PR #105 上补齐下列工程约束，不创建新的 Runtime、Tr
 - **P0-1 业务事实充分性：** 所有决策都必须引用当前任务的原生 retailops_get_batch Tool Result。商品/批次严格 schema、完整公开快照摘要、Evidence 来源与时间、freshness rule、批次 expiry、quality 与 inventory partition 均对照当前授权实体校验；assessSellability 对未知质量、过期边界和日期基准不一致保持拒绝。NO_ACTION 不再能以商品 Evidence 单独保存。持久化事务开始后再次比较 Product/Batch/Policy 与 Evidence 绑定，覆盖校验和写入间实体变化。
 - **P0-2 Durable Evidence 恢复：** 提交工具读取 Pi Durable 原生 Conversation entries 和 GenerationTask/ToolTask checkpoint，按该 Submission 的单一 UserEntry 至当前 Assistant checkpoint 限界检索。逐项核对 ToolTask、父 GenerationTask、Tool Call、ToolResultEntry 与终态 completed，并复核读取前后的原生来源身份。仅重建同 Session/Submission 的原生已完成工具结果；不重跑读取，不从其他 Submission 恢复。隔离测试在 Batch 读取 checkpoint 已提交后、草案写入前 SIGKILL 子进程，重启同一临时实例并以原 Session/Submission 恢复；账本没有在途请求。
 - **P0-3 业务幂等：** Draft/Operation/Revision 稳定身份按同一 Session + Native Submission 计算，不随 Tool Call ID 变化。相同调用回放只保留一份 Draft/Revision；同一业务键不同输入冲突。正式入口 ACTION_PROPOSED 集成覆盖持久化失败时 Draft、Operation、Revision 均回滚。
-- **P1 产品入口：** 合成 Provider 经正式 Product API 与 Node Durable 完成 NO_ACTION 原生恢复、ACTION_PROPOSED、实际 Batch 读取、临期测算、candidate ordinal、受控 Operation 和 DRAFTED Revision。两者均是脚本化 Provider 协议/接线证据，不是模型自主规划。Tool allowlist 固定为四个只读 RetailOps 工具和唯一受控草案工具；嵌入式工具结果指令不能扩大 allowlist，Bash、Workspace Read/Write、MCP 等仍被服务端拒绝。单元覆盖缺失/过期/跨任务 Evidence、Batch 变化、未知质量/expiry、跨 scope、重复提交和事务回滚。
+- **P1 产品入口：** 合成 Provider 经正式 Product API 与 Node Durable 完成 NO_ACTION 原生恢复、ACTION_PROPOSED、实际 Batch 读取、临期测算、candidate ordinal、受控 Operation 和 DRAFTED Revision。Markdown fixture 仍将 legacy validation 模式限定在原固定 Batch/Policy；分析模式只有在宿主 scope allowlist 命中后，才允许同一 Product/Policy 下的第二个授权 Batch。两者均是脚本化 Provider 协议/接线证据，不是模型自主规划。Tool allowlist 固定为四个只读 RetailOps 工具和唯一受控草案工具；嵌入式工具结果指令不能扩大 allowlist，Bash、Workspace Read/Write、MCP 等仍被服务端拒绝。单元覆盖缺失/过期/跨任务 Evidence、Batch 变化、未知质量/expiry、跨 scope、重复提交和事务回滚。
 - **预算与情景切换：** 同一实例支持冻结的两个 Batch scope；scope 清单影响运行身份但不改变 retail-06 预算指纹。合成预算测试用同一 Session/实例/固定模型依次模拟两个情景，共用一个累计账本。额度为 12 次请求、输入估算 20,000、累计输出 16,384、单次输出 2,048、零自动重试；此为本地 token admission，不是 Provider 金额硬上限。
 - **N3 真实任务提案：** 在专用隔离 Linux Node Durable 实例中，使用单店单 SKU、同一商品/政策下的两个不同授权批次（一个临期、一个非临期），将两个 batch ID 一次性冻结在同一 scope allowlist。两次任务在同一实例、同一 Session、同一 Provider 配置、同一 retail-06 账本顺序提交。第一个任务要求根据真实临期事实形成受审查 ACTION_PROPOSED 候选；第二个根据远离到期日期和当前库存/质量事实独立判断是否 NO_ACTION，并可按需要选择历史需求工具。测试端不脚本化模型工具调用。逐笔留存 Native 工具调用/结果顺序、Session/Submission/Task、Evidence source/time/digest、Draft/Revision digest、Provider usage 与账本状态。若实际路径不满足业务证据要求、usage 缺失/非法、预算预约失败、出现 uncertain 或越权尝试，立即停止，保留历史账本，不重置后重试。
 - **真实调用状态：** 用户已批准上述 N3 预算并授权执行两个真实任务；截至本回执更新时，尚未发送新的真实模型请求，待专属隔离实例、Provider 与双批次 fixture 核验完成后按序执行。

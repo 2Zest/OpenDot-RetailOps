@@ -341,6 +341,41 @@ describe('RETAIL-06 controlled analysis Draft submission', () => {
     expect(context.revisions.findLatestRevision(proposal.draftId)?.initialStatus).toBe('DRAFTED');
   });
 
+  it('builds a markdown fixture for a second batch only when the host passes its exact authorized scope', () => {
+    const secondBatch = {
+      ...analysisBatchFixture,
+      id: 'batch-retailops-non-expiring-fixture',
+      expiry: { basis: 'DATE_ONLY', value: '2027-06-30', timeZone: 'UTC' },
+    } as any;
+    const args = {
+      batch: secondBatch,
+      policy: analysisPolicyFixture as any,
+      asOf: { basis: 'DATE_ONLY' as const, value: '2026-12-02', timeZone: 'UTC' },
+      signal: new AbortController().signal,
+    };
+    expect(() => createRetailOpsValidationMarkdownSnapshot(args)).toThrow('identity mismatch');
+    const snapshot = createRetailOpsValidationMarkdownSnapshot({
+      ...args,
+      authorizedScope: {
+        productId: analysisProductFixture.id,
+        batchId: secondBatch.id,
+        policyId: analysisPolicyFixture.id,
+        policyRevision: analysisPolicyFixture.revision,
+      },
+    });
+    expect(snapshot.inputSnapshot.batchId).toBe(secondBatch.id);
+    expect(snapshot.batch.expiry.value).toBe('2027-06-30');
+    expect(() => createRetailOpsValidationMarkdownSnapshot({
+      ...args,
+      authorizedScope: {
+        productId: 'other-product',
+        batchId: secondBatch.id,
+        policyId: analysisPolicyFixture.id,
+        policyRevision: analysisPolicyFixture.revision,
+      },
+    })).toThrow('identity mismatch');
+  });
+
   it('rolls back the Draft when revision persistence fails inside the transaction', () => {
     const context = setup();
     seedBatchRead(context.dependencies);
