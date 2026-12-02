@@ -163,18 +163,17 @@ describe('Node Durable validation model budget ledger', () => {
       ledgerNamespace: 'retail-06',
     });
 
-    const first = makeRetailReservation();
-    first.dispatch();
-    first.settle({ kind: 'done', usage: usage(200, 2048) });
-    const second = makeRetailReservation();
-    second.dispatch();
-    second.settle({ kind: 'done', usage: usage(200, 2048) });
+    for (let index = 0; index < 8; index++) {
+      const admission = makeRetailReservation();
+      admission.dispatch();
+      admission.settle({ kind: 'done', usage: usage(200, 2048) });
+    }
 
     expect(readDurableValidationBudget({ storeDir, configFingerprint, ledgerNamespace: 'retail-06' }).calls)
-      .toMatchObject([
-        { state: 'confirmed', reservedOutputTokens: 2048, usage: { output: 2048 } },
-        { state: 'confirmed', reservedOutputTokens: 2048, usage: { output: 2048 } },
-      ]);
+      .toHaveLength(8);
+    expect(readDurableValidationBudget({ storeDir, configFingerprint, ledgerNamespace: 'retail-06' }).calls
+      .every((call) => call.state === 'confirmed' && call.reservedOutputTokens === 2048 && call.usage?.output === 2048))
+      .toBe(true);
     expect(() => makeRetailReservation()).toThrow('DURABLE_VALIDATION_TOKEN_BUDGET_EXHAUSTED');
     expect(readDurableValidationBudget({ storeDir, configFingerprint, ledgerNamespace: 'retail-06' }).diagnostics)
       .toMatchObject([{ code: 'budget_exceeded' }]);
@@ -194,7 +193,7 @@ describe('Node Durable validation model budget ledger', () => {
     })).toThrow('DURABLE_VALIDATION_TOKEN_RESERVATION_REJECTED');
   });
 
-  it('supports two synthetic three-to-five-round scenario chains inside the current cumulative output limit', () => {
+  it('shares one retail-06 ledger across two scenarios without resetting its approved cumulative cap', () => {
     const { storeDir } = makeStore();
     let totalOutput = 0;
     for (const scenario of ['non-expiry', 'near-expiry']) {
@@ -204,7 +203,7 @@ describe('Node Durable validation model budget ledger', () => {
           storeDir,
           sessionId,
           configFingerprint,
-          modelId: 'analysis-synthetic-' + scenario,
+          modelId: 'analysis-fixed-model',
           request: { contextWindow: 128000, maxOutputTokens: 2048, contextBytes: 400 },
           ledgerNamespace: 'retail-06',
         });
@@ -215,7 +214,7 @@ describe('Node Durable validation model budget ledger', () => {
     }
     const ledger = readDurableValidationBudget({ storeDir, configFingerprint, ledgerNamespace: 'retail-06' });
     expect(ledger.calls).toHaveLength(8);
-    expect(ledger.calls.every((call) => call.state === 'confirmed')).toBe(true);
+    expect(ledger.calls.every((call) => call.state === 'confirmed' && call.modelId === 'analysis-fixed-model')).toBe(true);
     expect(totalOutput).toBe(1600);
   });
 

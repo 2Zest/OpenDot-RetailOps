@@ -37,10 +37,16 @@ import {
   type Cursor,
   type Storage,
   AssistantEntry,
+  ToolResultEntry,
+  UserEntry,
+  type EntryRecord,
+  type EntryId,
   LiveDoc,
   ToolTask,
   type ToolTaskInput,
+  type ToolTaskResult,
   type ToolTaskCheckpoint,
+  type GenerationCheckpoint,
   GenerationTask,
 } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
@@ -100,6 +106,17 @@ export type AuthorizedConversationWatch = {
 
 /** Native proof for product tools; no transcript contents or client claims. */
 export type ProductToolSource = NativeProductSource<ConversationId>;
+
+export type ProductToolResultRecord = {
+  readonly conversationId: ConversationId;
+  readonly generationTaskId: number;
+  readonly submissionId: number;
+  readonly toolTaskId: number;
+  readonly callId: string;
+  readonly toolName: string;
+  readonly arguments: unknown;
+  readonly outputText: string;
+};
 
 /**
  * Small host adapter around the official Pi Durable Harness. This deliberately
@@ -517,6 +534,197 @@ export class PiDurableRuntimeAdapter {
       ...this.nativeSourceAccess(id, taskId),
       kind: 'tool',
     });
+  }
+
+  /** Read committed model-issued Tool Results for this exact native submission.
+   * A submission may cross several GenerationTasks as Pi Durable runs tool
+   * rounds. The entry interval is anchored at its admitted user entry and ends
+   * at the active generation's assistant checkpoint, so results from another
+   * submission/task are never trusted. */
+  async productToolResults(
+    id: ConversationId,
+    taskId: number,
+  ): Promise<readonly ProductToolResultRecord[]> {
+    const source = await this.productToolSource(id, taskId);
+    if (source.inputs.length !== 1)
+      throw new Error('Product tool result recovery requires one native submission');
+    const generation = await this.harness.getTask(
+      source.generationTaskId as TaskId,
+      BACKGROUND_CONTEXT,
+    );
+    if (
+      !generation ||
+      generation.conversationId !== id ||
+      generation.kind !== GenerationTask.definition.name ||
+      generation.background ||
+      !['running', 'waiting'].includes(generation.state.status)
+    )
+      throw new Error('Native Product generation is not active');
+    const checkpoint = generation.state.checkpoint as GenerationCheckpoint;
+    if (
+      checkpoint.phase !== 'tools' ||
+      !Array.isArray(checkpoint.tools) ||
+      checkpoint.tools.length > 64 ||
+      new Set(checkpoint.tools.map(Number)).size !== checkpoint.tools.length ||
+      !checkpoint.tools.map(Number).includes(source.toolTaskId)
+    )
+      throw new Error('Native Product tool result checkpoint is unavailable');
+    const assistantRecord = await this.storage.entry(
+      id,
+      checkpoint.assistant,
+      BACKGROUND_CONTEXT,
+    );
+    if (
+      !assistantRecord ||
+      !AssistantEntry.is(assistantRecord.entry) ||
+      Number(assistantRecord.entry.byTaskId) !== source.generationTaskId
+    )
+      throw new Error('Native Product assistant tool-call checkpoint is unavailable');
+
+    const submissionEntry = await this.storage.entry(
+      id,
+      source.inputs[0]!.entryId as EntryId,
+      BACKGROUND_CONTEXT,
+    );
+    if (!submissionEntry || !UserEntry.is(submissionEntry.entry))
+      throw new Error('Native Product submission entry is unavailable');
+
+    const entries: EntryRecord[] = [];
+    let cursor: Cursor | undefined;
+    let reachedAssistant = false;
+    for (let pageNumber = 0; pageNumber < 8; pageNumber++) {
+      const page = await this.storage.scanEntries(
+        {
+          conversationId: id,
+          minEntryId: source.inputs[0]!.entryId as EntryId,
+          maxEntryId: checkpoint.assistant,
+          order: 'ascending',
+        },
+        256,
+        cursor,
+        BACKGROUND_CONTEXT,
+      );
+      entries.push(...page.items);
+      if (entries.length > 2048)
+        throw new Error('Native Product submission history exceeds its bound');
+      if (page.items.some((record) => Number(record.id) === Number(checkpoint.assistant)))
+        reachedAssistant = true;
+      if (!page.next) break;
+      cursor = page.next;
+    }
+    if (
+      entries.length === 0 ||
+      Number(entries[0]?.id) !== Number(source.inputs[0]!.entryId) ||
+      !reachedAssistant
+    )
+      throw new Error('Native Product submission history is incomplete');
+    const userEntries = entries.filter((record) => UserEntry.is(record));
+    if (
+      userEntries.length !== 1 ||
+      Number(userEntries[0]?.id) !== Number(source.inputs[0]!.entryId)
+    )
+      throw new Error('Native Product result range contains another submission');
+
+    const callsByAssistant = new Map<
+      number,
+      Map<string, { generationTaskId: number; name: string; arguments: unknown }>
+    >();
+    for (const record of entries) {
+      if (!AssistantEntry.is(record)) continue;
+      const generationTaskId = Number(record.byTaskId);
+      if (!Number.isSafeInteger(generationTaskId) || generationTaskId <= 0)
+        throw new Error('Native Product assistant task identity is invalid');
+      const owner = await this.harness.getTask(generationTaskId as TaskId, BACKGROUND_CONTEXT);
+      if (
+        !owner ||
+        owner.conversationId !== id ||
+        owner.kind !== GenerationTask.definition.name ||
+        owner.background
+      )
+        throw new Error('Native Product assistant generation ownership changed');
+      const calls = (record.model ?? []).flatMap((message) =>
+        message.role === 'assistant'
+          ? message.content.filter((block) => block.type === 'toolCall')
+          : [],
+      );
+      const byCallId = new Map<string, { generationTaskId: number; name: string; arguments: unknown }>();
+      for (const call of calls) {
+        if (byCallId.has(call.id))
+          throw new Error('Native Product assistant has duplicate tool call IDs');
+        byCallId.set(call.id, {
+          generationTaskId,
+          name: call.name,
+          arguments: call.arguments,
+        });
+      }
+      callsByAssistant.set(Number(record.id), byCallId);
+    }
+
+    const records: ProductToolResultRecord[] = [];
+    for (const record of entries) {
+      if (!ToolResultEntry.is(record)) continue;
+      const toolTaskId = Number(record.byTaskId);
+      if (!Number.isSafeInteger(toolTaskId) || toolTaskId <= 0)
+        throw new Error('Native Product tool result task identity is invalid');
+      const task = await this.harness.getTask(toolTaskId as TaskId, BACKGROUND_CONTEXT);
+      if (
+        !task ||
+        task.conversationId !== id ||
+        task.kind !== ToolTask.definition.name
+      )
+        throw new Error('Native Product ToolTask ownership changed');
+      const input = task.input as ToolTaskInput;
+      if (input.kind !== 'model') continue;
+      const assistantCall = callsByAssistant.get(Number(input.assistant))?.get(input.callId);
+      if (!assistantCall) continue;
+      if (Number(task.owner) !== assistantCall.generationTaskId)
+        throw new Error('Native Product ToolTask assistant ownership changed');
+      if (
+        task.state.status !== 'terminal' ||
+        task.state.outcome.status !== 'completed'
+      )
+        continue;
+      const result = task.state.outcome.result as ToolTaskResult;
+      const entryId = 'entryId' in result ? result.entryId : undefined;
+      if (
+        (result.kind !== undefined && result.kind !== 'model') ||
+        entryId === undefined ||
+        Number(entryId) !== Number(record.id)
+      )
+        throw new Error('Native Product ToolTask result entry is invalid');
+      const messages = record.model ?? [];
+      if (messages.length !== 1 || messages[0]?.role !== 'toolResult')
+        throw new Error('Native Product ToolResultEntry transcript is invalid');
+      const message = messages[0];
+      if (
+        message.toolCallId !== input.callId ||
+        message.toolName !== assistantCall.name
+      )
+        throw new Error('Native Product ToolResultEntry does not match its tool call');
+      const text = message.content.find((part) => part.type === 'text');
+      if (!text || text.type !== 'text')
+        throw new Error('Native Product ToolResultEntry has no text payload');
+      records.push({
+        conversationId: id,
+        generationTaskId: assistantCall.generationTaskId,
+        submissionId: source.inputs[0]!.submissionId,
+        toolTaskId,
+        callId: input.callId,
+        toolName: assistantCall.name,
+        arguments: assistantCall.arguments,
+        outputText: text.text,
+      });
+    }
+    const after = await this.productToolSource(id, taskId);
+    if (
+      after.conversationId !== source.conversationId ||
+      after.generationTaskId !== source.generationTaskId ||
+      after.toolTaskId !== source.toolTaskId ||
+      JSON.stringify(after.inputs) !== JSON.stringify(source.inputs)
+    )
+      throw new Error('Native Product result source changed during recovery');
+    await this.authorizeConversation(id, 'read');
+    return records;
   }
 
   /** Observation metadata is read from the native tool-call checkpoint, never

@@ -5,6 +5,7 @@ import type { RetailRepositoryPorts } from '../ports/retail-repositories.js';
 import { DraftRevisionApplicationService } from './freeze-draft-revision.js';
 import { analysisScopeBindingSchema, type AnalysisDecision, type AnalysisScopeBinding, type AnalysisToolResultBinding } from '../../domain/decision/analysis-decision.js';
 import { draftSchema } from '../../domain/decision/draft.js';
+import { assessSellability, asOfSchema, batchSchema, productSchema, type AsOf } from '../../domain/index.js';
 import { markdownCalculationResultSchema } from '../../domain/decision/markdown-calculation.js';
 import { canonicalSha256 } from './freeze-draft-revision.js';
 
@@ -47,6 +48,7 @@ export interface SubmitAnalysisDraftDependencies {
   readonly trustedResults: ReadonlyMap<string, TrustedAnalysisToolResult>;
   readonly authorize: () => void;
   readonly now?: () => Date;
+  readonly asOf?: () => AsOf;
   readonly transaction: <T>(action: () => T extends PromiseLike<unknown> ? never : T) => T;
 }
 
@@ -90,6 +92,115 @@ export function digestAnalysisData(value: unknown): string {
 
 function unique(values: readonly string[]): string[] {
   return [...new Set(values)];
+}
+
+function businessDate(asOf: AsOf): string {
+  return asOf.basis === 'DATE_ONLY'
+    ? asOf.value
+    : new Date(asOf.value).toISOString().slice(0, 10);
+}
+
+function daysBetween(start: string, end: string): number {
+  return Math.floor(
+    (Date.parse(end + 'T00:00:00.000Z') - Date.parse(start + 'T00:00:00.000Z')) /
+      86_400_000,
+  );
+}
+
+function expectedEvidenceProvenance(
+  evidenceIds: readonly string[],
+  dependencies: SubmitAnalysisDraftDependencies,
+  today: string,
+  maxAgeDays: number,
+) {
+  const items = evidenceIds.map((id) => {
+    const evidence = dependencies.repositories.evidence.findById(id);
+    if (!evidence)
+      throw new SubmitAnalysisDraftError('REQUIRED_FACTS_MISSING', 'Current batch/product Evidence is unavailable');
+    const observedDate = evidence.observedAt.length === 10
+      ? evidence.observedAt
+      : new Date(evidence.observedAt).toISOString().slice(0, 10);
+    const ageDays = daysBetween(observedDate, today);
+    return {
+      id: evidence.id,
+      sourceKind: evidence.sourceKind,
+      observedAt: evidence.observedAt,
+      ageDays: ageDays < 0 ? null : ageDays,
+      freshness: ageDays < 0
+        ? 'FUTURE_OR_UNKNOWN'
+        : ageDays <= maxAgeDays
+          ? 'CURRENT'
+          : 'STALE',
+      ...(evidence.sourceKind === 'PUBLIC_HISTORICAL' || evidence.sourceKind === 'LIVE_DEVICE'
+        ? { sourceRevision: evidence.sourceRevision }
+        : {}),
+      ...(evidence.sourceKind === 'DERIVED'
+        ? { methodVersion: evidence.methodVersion }
+        : {}),
+    };
+  });
+  return { status: 'AVAILABLE', items };
+}
+
+function assertCurrentBatchFacts(
+  item: TrustedAnalysisToolResult,
+  dependencies: SubmitAnalysisDraftDependencies,
+  scope: AnalysisScopeBinding,
+  asOf: AsOf,
+): { product: z.infer<typeof productSchema>; batch: z.infer<typeof batchSchema> } {
+  if (item.binding.toolName !== 'retailops_get_batch')
+    throw new SubmitAnalysisDraftError('REQUIRED_FACTS_MISSING', 'A current native Batch read is required for every decision');
+  const result = item.result as Record<string, any>;
+  const product = productSchema.safeParse(result.product);
+  const batch = batchSchema.safeParse(result.batch);
+  const currentProduct = dependencies.repositories.products.findById(scope.productId);
+  const currentBatch = dependencies.repositories.batches.findById(scope.batchId);
+  const parsedCurrentProduct = productSchema.safeParse(currentProduct);
+  const parsedCurrentBatch = batchSchema.safeParse(currentBatch);
+  if (!product.success || !batch.success || !parsedCurrentProduct.success || !parsedCurrentBatch.success
+    || result.status !== 'FOUND'
+    || product.data.id !== scope.productId
+    || batch.data.id !== scope.batchId
+    || batch.data.productId !== scope.productId
+    || digestAnalysisData(product.data) !== digestAnalysisData(parsedCurrentProduct.data)
+    || digestAnalysisData(batch.data) !== digestAnalysisData(parsedCurrentBatch.data))
+    throw new SubmitAnalysisDraftError('FACT_SNAPSHOT_MISMATCH', 'Native batch facts differ from the current authorized Product/Batch snapshot');
+
+  const freshnessRule = result.freshnessRule as Record<string, unknown> | undefined;
+  if (freshnessRule?.basis !== 'evidence.observedAt'
+    || !Number.isSafeInteger(freshnessRule.maxAgeDays)
+    || Number(freshnessRule.maxAgeDays) < 0
+    || Number(freshnessRule.maxAgeDays) > 366)
+    throw new SubmitAnalysisDraftError('FACT_FRESHNESS_INVALID', 'Batch read freshness rule is missing or invalid');
+  const maxAgeDays = Number(freshnessRule.maxAgeDays);
+  const today = businessDate(asOf);
+  const provenance = result.provenance as Record<string, any> | undefined;
+  const expectedBatch = expectedEvidenceProvenance(batch.data.evidenceIds, dependencies, today, maxAgeDays);
+  const expectedProduct = expectedEvidenceProvenance(product.data.evidenceIds, dependencies, today, maxAgeDays);
+  if (digestAnalysisData(provenance?.batch) !== digestAnalysisData(expectedBatch)
+    || digestAnalysisData(provenance?.product) !== digestAnalysisData(expectedProduct)
+    || [...expectedBatch.items, ...expectedProduct.items].some((entry) => entry.freshness !== 'CURRENT'))
+    throw new SubmitAnalysisDraftError('FACT_EVIDENCE_STALE', 'Batch or Product Evidence is missing, stale, future-dated, or changed');
+
+  const expectedEvidenceIds = unique([...product.data.evidenceIds, ...batch.data.evidenceIds]).sort();
+  const actualEvidenceIds = [...item.binding.evidenceIds].sort();
+  const expectedSourceKinds = [...new Set([...expectedBatch.items, ...expectedProduct.items].map((entry) => entry.sourceKind))].sort();
+  const expectedObservedAt = [...new Set([...expectedBatch.items, ...expectedProduct.items].map((entry) => entry.observedAt))].sort();
+  if (JSON.stringify(actualEvidenceIds) !== JSON.stringify(expectedEvidenceIds)
+    || JSON.stringify(item.binding.sourceKinds) !== JSON.stringify(expectedSourceKinds)
+    || JSON.stringify(item.binding.observedAt) !== JSON.stringify(expectedObservedAt)
+    || item.binding.freshness !== 'CURRENT')
+    throw new SubmitAnalysisDraftError('FACT_BINDING_MISMATCH', 'Native result Evidence binding does not match the current batch facts');
+
+  const sellability = assessSellability({
+    expiry: batch.data.expiry,
+    asOf,
+    qualityStatus: batch.data.qualityStatus,
+  });
+  if (sellability.status === 'UNRESOLVED'
+    || digestAnalysisData(result.sellability) !== digestAnalysisData(sellability))
+    throw new SubmitAnalysisDraftError('FACT_SELLABILITY_MISMATCH', 'Expiry/quality status is incomplete or differs from the current business date');
+  return { product: product.data, batch: batch.data };
 }
 
 function deterministicId(prefix: string, key: string): string {
@@ -175,6 +286,17 @@ export function submitAnalysisDraft(
   if (new Set(command.resultRefs).size !== command.resultRefs.length)
     throw new SubmitAnalysisDraftError('INVALID_COMMAND', 'Tool result references must be unique');
 
+  const now = (dependencies.now ?? (() => new Date()))();
+  if (!Number.isFinite(now.getTime())) throw new SubmitAnalysisDraftError('INVALID_AUTHORITY', 'Host clock is invalid');
+  const asOfResult = asOfSchema.safeParse(dependencies.asOf?.() ?? {
+    basis: 'DATE_ONLY',
+    value: now.toISOString().slice(0, 10),
+    timeZone: 'UTC',
+  });
+  if (!asOfResult.success)
+    throw new SubmitAnalysisDraftError('INVALID_AUTHORITY', 'Trusted business date is invalid');
+  const asOf = asOfResult.data;
+
   const selected = command.resultRefs.map((resultRef) => {
     const item = dependencies.trustedResults.get(resultRef);
     assertTrustedResult(item, resultRef, dependencies);
@@ -187,6 +309,12 @@ export function submitAnalysisDraft(
   });
   if (!selected.some((item) => item.binding.evidenceIds.length > 0))
     throw new SubmitAnalysisDraftError('UNTRUSTED_EVIDENCE', 'At least one current tool result must bind persisted Evidence');
+  const batchReads = selected.filter((item) => item.binding.toolName === 'retailops_get_batch');
+  if (batchReads.length === 0)
+    throw new SubmitAnalysisDraftError('REQUIRED_FACTS_MISSING', 'A current native Batch read is required; Product Evidence alone is insufficient');
+  const currentFacts = batchReads.map((item) => assertCurrentBatchFacts(item, dependencies, scopeResult.data, asOf));
+  if (currentFacts.some((facts) => digestAnalysisData(facts) !== digestAnalysisData(currentFacts[0])))
+    throw new SubmitAnalysisDraftError('FACT_SNAPSHOT_CONFLICT', 'Selected Batch reads disagree about current Product/Batch facts');
 
   let selectedProposal: {
     result: TrustedAnalysisToolResult;
@@ -233,6 +361,14 @@ export function submitAnalysisDraft(
   );
   if (!product || !batch || !policy || batch.productId !== product.id)
     throw new SubmitAnalysisDraftError('SOURCE_MISMATCH', 'Authorized Product, Batch or Policy is unavailable');
+  if (selectedProposal) {
+    const snapshot = selectedProposal.calculation.inputSnapshot as Record<string, any> | null | undefined;
+    if (!snapshot
+      || digestAnalysisData(snapshot.batch) !== digestAnalysisData(batch)
+      || digestAnalysisData(snapshot.policy) !== digestAnalysisData(policy)
+      || digestAnalysisData(snapshot.asOf) !== digestAnalysisData(asOf))
+      throw new SubmitAnalysisDraftError('UNTRUSTED_CALCULATION', 'Markdown calculation input differs from the current Batch, Policy or business date');
+  }
   const allEvidenceIds = unique([
     ...product.evidenceIds,
     ...batch.evidenceIds,
@@ -265,8 +401,6 @@ export function submitAnalysisDraft(
   const eventId = deterministicId('analysis-revision', dependencies.idempotencyKey);
   dependencies.authorize();
 
-  const now = (dependencies.now ?? (() => new Date()))();
-  if (!Number.isFinite(now.getTime())) throw new SubmitAnalysisDraftError('INVALID_AUTHORITY', 'Host clock is invalid');
   const operationIds = operationId ? [operationId] : [];
   const evidenceBindings = selected.map((item) => item.binding);
   const operationBindings = selectedProposal && operationId
@@ -337,6 +471,51 @@ export function submitAnalysisDraft(
     toolCallIds: unique([...selected.map((item) => item.binding.toolCallId), dependencies.submitCallId]),
   };
 
+  const assertCurrentInputsInsideTransaction = () => {
+    const currentProduct = dependencies.repositories.products.findById(product.id);
+    const currentBatch = dependencies.repositories.batches.findById(batch.id);
+    const currentPolicy = dependencies.repositories.policies.findByIdAndRevision(policy.id, policy.revision);
+    if (!currentProduct || !currentBatch || !currentPolicy
+      || digestAnalysisData(currentProduct) !== digestAnalysisData(product)
+      || digestAnalysisData(currentBatch) !== digestAnalysisData(batch)
+      || digestAnalysisData(currentPolicy) !== digestAnalysisData(policy))
+      throw new SubmitAnalysisDraftError('FACT_SNAPSHOT_MISMATCH', 'Authorized Product/Batch/Policy changed before Draft persistence');
+
+    for (const item of batchReads) {
+      const facts = assertCurrentBatchFacts(item, dependencies, scopeResult.data, asOf);
+      if (digestAnalysisData(facts) !== digestAnalysisData(currentFacts[0]))
+        throw new SubmitAnalysisDraftError('FACT_SNAPSHOT_MISMATCH', 'Native Batch facts changed before Draft persistence');
+    }
+
+    const currentEvidence = allEvidenceIds.map((id) => {
+      const item = dependencies.repositories.evidence.findById(id);
+      if (!item || item.snapshotId !== snapshotId)
+        throw new SubmitAnalysisDraftError('SOURCE_MISMATCH', 'Authorized Evidence changed before Draft persistence');
+      return item;
+    });
+    const evidenceResults = selected.filter((item) =>
+      item.binding.toolName === 'retailops_get_batch'
+      || item.binding.toolName === 'retailops_measure_markdown');
+    const boundEvidenceIds = unique(evidenceResults.flatMap((item) => item.binding.evidenceIds));
+    const expectedSourceKinds = unique(currentEvidence.map((item) => item.sourceKind)).sort();
+    const expectedObservedAt = unique(currentEvidence.map((item) => item.observedAt)).sort();
+    const actualSourceKinds = unique(evidenceResults.flatMap((item) => item.binding.sourceKinds)).sort();
+    const actualObservedAt = unique(evidenceResults.flatMap((item) => item.binding.observedAt)).sort();
+    if (allEvidenceIds.some((id) => !boundEvidenceIds.includes(id))
+      || JSON.stringify(actualSourceKinds) !== JSON.stringify(expectedSourceKinds)
+      || JSON.stringify(actualObservedAt) !== JSON.stringify(expectedObservedAt))
+      throw new SubmitAnalysisDraftError('FACT_BINDING_MISMATCH', 'Current Evidence no longer matches the native Tool Results');
+
+    if (selectedProposal) {
+      const snapshot = selectedProposal.calculation.inputSnapshot as Record<string, any> | null | undefined;
+      if (!snapshot
+        || digestAnalysisData(snapshot.batch) !== digestAnalysisData(currentBatch)
+        || digestAnalysisData(snapshot.policy) !== digestAnalysisData(currentPolicy)
+        || digestAnalysisData(snapshot.asOf) !== digestAnalysisData(asOf))
+        throw new SubmitAnalysisDraftError('UNTRUSTED_CALCULATION', 'Markdown calculation changed before Draft persistence');
+    }
+  };
+
   const result = dependencies.transaction(() => {
     dependencies.authorize();
     const existingEvent = dependencies.revisions.findEventById(eventId);
@@ -347,6 +526,7 @@ export function submitAnalysisDraft(
         throw new SubmitAnalysisDraftError('IDEMPOTENCY_CONFLICT', 'Idempotency key was already used with different input');
       return { revision: existingEvent, idempotentReplay: true };
     }
+    assertCurrentInputsInsideTransaction();
     dependencies.repositories.drafts.save(draft);
     for (const operation of operations) dependencies.repositories.operations.save(operation);
     const revision = dependencies.revisionService.freeze({ draftId, eventId, trace });

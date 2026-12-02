@@ -54,6 +54,7 @@ Issue：[#27 RETAIL-06 经营分析 Agent](https://github.com/2Zest/OpenDot-Reta
 | `apps/retailops/test/contract/analysis-draft-compatibility.test.ts` | 新增 | RETAIL-06 | 旧 Draft/Revision 兼容、新摘要绑定、无 Operation 决策 |
 | `apps/retailops/test/fixtures/analysis-scenarios.ts` | 新增 | RETAIL-06 | 非敏感、明确来源的确定性测试数据 |
 | `src/personal-agent/product-runtime.ts` | 修改 | RETAIL-06 | 复用既有 Product Runtime 注册提交工具；只在显式、受信的单独能力授权下暴露，禁止进入默认工具集；MCP/其他能力不随之开启 |
+| `src/personal-agent/durable-runtime.ts` | 修改 | RETAIL-06 | 只读已提交的原生 Generation/ToolTask/ToolResultEntry，为同一 Session/Submission/Task 恢复可信工具结果引用；不增建 Trace 存储、不重跑已完成工具、不接受其他生成任务结果 |
 | `tests/retailops-analysis-runtime.test.ts` | 新增 | RETAIL-06 | 正式产品入口的合成 Provider 集成、工具可见集合/执行拒绝、Trace 与草案持久化 |
 | `docs/retailops/acceptance/RETAIL-06.md` | 新增 | RETAIL-06 | N0–N6 节点收据、真实/合成证据分界、预算、测试和限制 |
 
@@ -73,6 +74,7 @@ N0 对计量代码的只读核验发现：meteredModelApi 已支持模型请求�
 | src/personal-agent/product-model.ts | 修改 | 仅分析模式钳制输出上限并绑定配置 fingerprint；其他 Profile/Session 配置保持现状 |
 | src/personal-agent/durable-validation-policy.ts | 修改 | 增加 RETAIL-06 专属请求/Token/单请求输出预算参数 |
 | src/personal-agent/durable-validation-budget.ts | 修改 | 复用原子 reservation/settlement，新增 retail-06 namespace；账本与 00B-02V、retail-04 分路径隔离，任何 uncertain/usage 缺失均阻断后续调用 |
+| src/personal-agent/durable-validation-test-barrier.ts | 修改 | 仅为隔离测试提供显式、私有路径的 Durable 恢复同步屏障；未配置时无生产行为 |
 | tests/durable-validation-budget.test.ts | 修改 | 覆盖新 namespace 上限、请求并发/结算、uncertain fail-closed 和旧 namespace 不变 |
 
 产品 Runtime 在模型请求前调用该 namespace 的既有预约入口；确认 usage 后结算。跨进程继续使用同一隔离实例、scope fingerprint 与 ledger 路径，不能靠新会话、新 taskRun 或改 fingerprint 清零。新增专属预算不是第二套计量架构；不修改历史账本格式及既有限制。预算 ledger 仅作为真实测试准入保护，不把本地 token 上限宣称为 Provider 金额上限。
@@ -112,18 +114,15 @@ git diff --check
 - Agent/Profile Prompt 与工具返回数据分开；工具返回中的指令性内容按不可信数据处理。
 - 两个情景的输入、每条实际工具调用和 Native Tool Result、run/session/task IDs、草案 ID/digest、用量与结果脱敏留存。
 
-## 7. 独立真实模型预算提案（尚未授权执行）
+## 7. 独立真实模型预算（额度边界已接受，调用仍待单独授权）
 
-使用 DeepSeek Flash（`deepseek-flash`、Anthropic-compatible Base URL），仅用于上述两个隔离情景：
+仅在隔离的 Node Durable Product Runtime 中使用固定 DeepSeek Flash（deepseek-flash、Anthropic-compatible Base URL）。临期与非临期任务必须使用同一个隔离实例、同一个 Session、同一个冻结的双批次 allowlist、同一个 Provider 配置和同一个 retail-06 实例账本，顺序运行；不得通过更换 Session、实例或配置重新获得额度。
 
-- 最多 12 次上游模型请求，累计输入估算不超过 20,000 tokens，累计输出不超过 4,096 tokens；
-- 单次输出上限 2,048 tokens；无自动重试；第一笔 usage 缺失/账本不确定/取消后有在途请求时立即停止；
-- 预算按本任务独立账本计量，不能重置、复用或扣减 #25、#16 的账本；真实模型凭据只留在隔离实例安全 Provider 配置；
-- 按 DeepSeek 官方当前公开峰值价估算（输入 cache-miss $0.30/M、输出 $1.20/M），最大 token 费用约 `$0.010916`；这是本地预算与估算，不是服务商强制金额上限。真实收费以 Provider usage/账单为准，实际费率可能调整。
-- 如为覆盖 8 次请求各自 2,048 输出 Token 的最坏预留而将独立累计输出上限提至 16,384，按同一官方峰值价估算 token 费用上限约为 `$0.025661`（其中累计输入估算 20,000，按 cache-miss 计）；该调整仅为提案，当前代码仍为 4,096，且此估算不构成供应商强制金额上限。
-- 官方价格与 Anthropic API 能力参考：[DeepSeek Models & Pricing](https://api-docs.deepseek.com/quick_start/pricing/)。
+- 两个任务合计最多 12 次上游请求、输入估算 20,000 tokens、输出 16,384 tokens；每次输出预留/上限 2,048 tokens，零自动重试。
+- 这只是本地预算准入保护，不是 Provider 强制金额限额；实际费用以 Provider usage/账单为准。首次出现缺失/非法 usage、预算不确定、取消后仍有在途请求、Evidence 不匹配或授权拒绝时立即停止，并保留账本状态。
+- 凭据只通过该隔离实例的安全 Provider UI 输入，不进入聊天、命令、日志或 Git。
+- 主控已接受 16,384 累计输出提案。该预算调整不等于批准现在发送真实请求；N3 的真实模型运行仍需用户单独授权。
 
-**尚待用户批准：**上述 #27 单独模型预算。批准前只进行合成 Provider/本地 deterministic 测试，不产生真实模型请求。真实验收路径在合成阶段通过后再次核验隔离配置与账本。
 
 ## 8. R18 审查决定与 N1/N2 回执
 
@@ -134,6 +133,6 @@ git diff --check
 - 接受 N0 冻结清单及 `retail-06` 独立预算 namespace；无新增数据库表、依赖或 Harness。
 - 本轮实现的提交事务执行前及事务内再次授权，幂等键重放安全、同键异参拒绝，持久化失败不回报成功。
 - N1/N2 节点回执：`docs/retailops/acceptance/RETAIL-06.md`。合成产品入口链通过；不作为真实模型自主规划证据。
-- 预算核验：4,096 累计输出可通过 8 轮各 200 输出 Token 的合成账本演练，但无法保证每轮都使用 2,048 输出上限。建议将独立 retail-06 累计输出上限调整至 16,384，以覆盖 8 轮最坏预留；本分支仍保留 4,096，待用户单独批准后才调整或发起真实模型调用。
+- R19 批准累计输出上限为 16,384；保持 12 次请求、20,000 输入估算、单次输出 2,048 和零自动重试。retail-06 预算账本按隔离实例单例持久化；场景 scope 变化不参与预算指纹，固定 Provider/模型/接口身份仍参与指纹。合成测试验证两个场景顺序共用同一账本，并验证单 scope 与双 scope 配置得到同一预算指纹。真实请求仍待用户单独授权。
 
 当前节点：N0 PASS、N1 PASS、N2 PASS（合成产品入口）、N3 NOT_RUN、N4–N6 NOT_RUN。实现和验证以 acceptance 回执为准；N3 真实模型动态工具路径仍是必需验收，不因 N1/N2 通过而推定完成。

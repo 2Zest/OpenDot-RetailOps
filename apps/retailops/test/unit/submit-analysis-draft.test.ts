@@ -106,12 +106,31 @@ function trustedResult(input: {
   };
 }
 
-function seedProductRead(dependencies: ReturnType<typeof setup>['dependencies']) {
+function seedBatchRead(dependencies: ReturnType<typeof setup>['dependencies'], overrides: Record<string, unknown> = {}) {
+  const evidenceItem = {
+    id: analysisEvidenceFixture.id,
+    sourceKind: analysisEvidenceFixture.sourceKind,
+    observedAt: analysisEvidenceFixture.observedAt,
+    ageDays: 1,
+    freshness: 'CURRENT',
+  };
+  const result = {
+    status: 'FOUND',
+    product: analysisProductFixture,
+    batch: analysisBatchFixture,
+    sellability: { status: 'ELIGIBLE', reason: 'BEFORE_EXPIRY_AND_QUALITY_PASS' },
+    provenance: {
+      batch: { status: 'AVAILABLE', items: [evidenceItem] },
+      product: { status: 'AVAILABLE', items: [evidenceItem] },
+    },
+    freshnessRule: { basis: 'evidence.observedAt', maxAgeDays: 7 },
+    ...overrides,
+  };
   const item = trustedResult({
-    resultRef: 'result-product-01',
-    toolCallId: 'tool-product-01',
-    toolName: 'retailops_get_product',
-    result: { status: 'FOUND', product: analysisProductFixture, evidenceIds: [analysisEvidenceFixture.id] },
+    resultRef: 'result-batch-01',
+    toolCallId: 'tool-batch-01',
+    toolName: 'retailops_get_batch',
+    result,
   });
   dependencies.trustedResults.set(item.binding.resultRef, item);
   return item;
@@ -128,13 +147,13 @@ const noActionCommand = {
   disposition: 'NO_ACTION' as const,
   rationale: '当前证据不足以支持调价，继续观察。',
   uncertainties: ['需求仅为归一化历史估算'],
-  resultRefs: ['result-product-01'],
+  resultRefs: ['result-batch-01'],
 };
 
 describe('RETAIL-06 controlled analysis Draft submission', () => {
   it('persists an immutable NO_ACTION revision in DRAFTED and cannot enter approval lifecycle', () => {
     const context = setup();
-    seedProductRead(context.dependencies);
+    seedBatchRead(context.dependencies);
 
     const result = submitAnalysisDraft(noActionCommand, context.dependencies);
 
@@ -154,8 +173,9 @@ describe('RETAIL-06 controlled analysis Draft submission', () => {
 
   it('replays an identical idempotency key without duplicate Drafts and rejects changed input', () => {
     const context = setup();
-    seedProductRead(context.dependencies);
+    seedBatchRead(context.dependencies);
     const first = submitAnalysisDraft(noActionCommand, context.dependencies);
+    context.dependencies.submitCallId = 'submit-call-different-tool-id';
     const second = submitAnalysisDraft(noActionCommand, context.dependencies);
     expect(second.idempotentReplay).toBe(true);
     expect(context.database.prepare('SELECT id FROM drafts').all()).toHaveLength(1);
@@ -165,44 +185,125 @@ describe('RETAIL-06 controlled analysis Draft submission', () => {
     expect(context.repositories.drafts.findById(first.draftId)?.analysisDecision?.rationale).toBe(noActionCommand.rationale);
   });
 
-  it('rejects unknown, cross-scope, stale and non-persisted Evidence results', () => {
+  it('requires current Batch facts and rejects unknown, cross-scope, stale and non-persisted Evidence results', () => {
     const context = setup();
-    seedProductRead(context.dependencies);
-    expect(() => submitAnalysisDraft({ ...noActionCommand, resultRefs: ['not-a-native-result'] }, context.dependencies))
+    expect(() => submitAnalysisDraft(noActionCommand, context.dependencies))
       .toThrow('Tool Result is absent');
 
+    const productOnly = trustedResult({
+      resultRef: 'result-batch-01', toolCallId: 'tool-product-01', toolName: 'retailops_get_product',
+      result: { status: 'FOUND', product: analysisProductFixture, evidenceIds: [analysisEvidenceFixture.id] },
+    });
+    context.dependencies.trustedResults.set(productOnly.binding.resultRef, productOnly);
+    expect(() => submitAnalysisDraft(noActionCommand, context.dependencies))
+      .toThrow('Product Evidence alone is insufficient');
+
     const crossScope = trustedResult({
-      resultRef: 'result-product-01', toolCallId: 'tool-product-01', toolName: 'retailops_get_product',
-      result: { status: 'FOUND', product: { ...analysisProductFixture, id: 'different-product' }, evidenceIds: [analysisEvidenceFixture.id] },
+      resultRef: 'result-batch-01', toolCallId: 'tool-batch-01', toolName: 'retailops_get_batch',
+      result: {
+        status: 'FOUND',
+        product: analysisProductFixture,
+        batch: { ...analysisBatchFixture, id: 'different-batch' },
+        sellability: { status: 'ELIGIBLE', reason: 'BEFORE_EXPIRY_AND_QUALITY_PASS' },
+        provenance: { batch: { status: 'AVAILABLE', items: [] }, product: { status: 'AVAILABLE', items: [] } },
+        freshnessRule: { basis: 'evidence.observedAt', maxAgeDays: 7 },
+      },
     });
     context.dependencies.trustedResults.set(crossScope.binding.resultRef, crossScope);
     expect(() => submitAnalysisDraft(noActionCommand, context.dependencies)).toThrow('authorized scope');
 
-    const stale = trustedResult({
-      resultRef: 'result-product-01', toolCallId: 'tool-product-01', toolName: 'retailops_get_product',
-      result: { status: 'FOUND', product: analysisProductFixture, evidenceIds: [analysisEvidenceFixture.id], freshness: 'STALE' },
+    const staleContext = setup();
+    const stale = seedBatchRead(staleContext.dependencies, {
+      provenance: {
+        batch: { status: 'AVAILABLE', items: [{ id: analysisEvidenceFixture.id, sourceKind: 'SIMULATED', observedAt: analysisEvidenceFixture.observedAt, ageDays: 1, freshness: 'STALE' }] },
+        product: { status: 'AVAILABLE', items: [{ id: analysisEvidenceFixture.id, sourceKind: 'SIMULATED', observedAt: analysisEvidenceFixture.observedAt, ageDays: 1, freshness: 'CURRENT' }] },
+      },
     });
-    context.dependencies.trustedResults.set(stale.binding.resultRef, stale);
-    expect(() => submitAnalysisDraft(noActionCommand, context.dependencies)).toThrow('digest, freshness or result status');
+    staleContext.dependencies.trustedResults.set(stale.binding.resultRef, stale);
+    expect(() => submitAnalysisDraft(noActionCommand, staleContext.dependencies)).toThrow('digest, freshness or result status');
 
+    const missingEvidenceContext = setup();
     const missingEvidence = trustedResult({
-      resultRef: 'result-product-01', toolCallId: 'tool-product-01', toolName: 'retailops_get_product',
-      result: { status: 'FOUND', product: analysisProductFixture, evidenceIds: ['not-persisted'] },
+      resultRef: 'result-batch-01', toolCallId: 'tool-batch-01', toolName: 'retailops_get_batch',
+      result: {
+        status: 'FOUND',
+        product: analysisProductFixture,
+        batch: { ...analysisBatchFixture, evidenceIds: ['not-persisted'] },
+        sellability: { status: 'ELIGIBLE', reason: 'BEFORE_EXPIRY_AND_QUALITY_PASS' },
+        provenance: { batch: { status: 'AVAILABLE', items: [] }, product: { status: 'AVAILABLE', items: [] } },
+        freshnessRule: { basis: 'evidence.observedAt', maxAgeDays: 7 },
+      },
       evidenceIds: ['not-persisted'],
     });
-    context.dependencies.trustedResults.set(missingEvidence.binding.resultRef, missingEvidence);
-    expect(() => submitAnalysisDraft(noActionCommand, context.dependencies)).toThrow('Evidence record is not persisted');
+    missingEvidenceContext.dependencies.trustedResults.set(missingEvidence.binding.resultRef, missingEvidence);
+    expect(() => submitAnalysisDraft(noActionCommand, missingEvidenceContext.dependencies)).toThrow('Evidence record is not persisted');
+  });
+
+  it('rejects a native Batch result bound to another Task', () => {
+    const context = setup();
+    const batch = seedBatchRead(context.dependencies);
+    context.dependencies.trustedResults.set(batch.binding.resultRef, {
+      ...batch,
+      binding: { ...batch.binding, taskId: 'submission-foreign-task' },
+    });
+    expect(() => submitAnalysisDraft(noActionCommand, context.dependencies))
+      .toThrow('belongs to another Task');
+    expect(context.database.prepare('SELECT id FROM drafts').all()).toHaveLength(0);
+  });
+
+  it('rejects Batch content changed after the trusted read and unresolved quality/expiry facts', () => {
+    const changed = setup();
+    seedBatchRead(changed.dependencies);
+    changed.repositories.batches.save({
+      ...analysisBatchFixture,
+      expiry: { basis: 'DATE_ONLY', value: '2026-12-09', timeZone: 'UTC' },
+    });
+    expect(() => submitAnalysisDraft(noActionCommand, changed.dependencies)).toThrow('differ from the current');
+
+    const unresolved = setup();
+    const unknownQuality = {
+      ...analysisBatchFixture,
+      qualityStatus: 'UNKNOWN',
+      stockBalance: {
+        physicalOnHand: { value: '0', unitCode: 'EACH' },
+        unavailable: { value: '0', unitCode: 'EACH' },
+        availableToSell: { value: '0', unitCode: 'EACH' },
+        reserved: { value: '0', unitCode: 'EACH' },
+      },
+    };
+    unresolved.repositories.batches.save(unknownQuality as any);
+    const item = seedBatchRead(unresolved.dependencies, {
+      batch: unknownQuality,
+      sellability: { status: 'UNRESOLVED', reason: 'UNKNOWN_QUALITY' },
+    });
+    unresolved.dependencies.trustedResults.set(item.binding.resultRef, item);
+    expect(() => submitAnalysisDraft(noActionCommand, unresolved.dependencies)).toThrow('Expiry/quality status is incomplete');
+  });
+
+  it('rechecks frozen Product/Batch/Evidence inside the persistence transaction', () => {
+    const context = setup();
+    seedBatchRead(context.dependencies);
+    const transaction = context.dependencies.transaction;
+    context.dependencies.transaction = ((action: () => unknown) => {
+      context.repositories.batches.save({
+        ...analysisBatchFixture,
+        expiry: { basis: 'DATE_ONLY', value: '2026-12-09', timeZone: 'UTC' },
+      });
+      return transaction(action as never);
+    }) as SubmitAnalysisDraftDependencies['transaction'];
+
+    expect(() => submitAnalysisDraft(noActionCommand, context.dependencies))
+      .toThrow('Authorized Product/Batch/Policy changed before Draft persistence');
+    expect(context.database.prepare('SELECT id FROM drafts').all()).toHaveLength(0);
+    expect(context.database.prepare('SELECT draft_id FROM draft_revisions').all()).toHaveLength(0);
   });
 
   it('creates a DRAFTED ACTION_PROPOSED Operation only from the trusted SIMULATED calculation', () => {
     const context = setup();
+    const batch = seedBatchRead(context.dependencies);
     const product = trustedResult({
       resultRef: 'result-product-01', toolCallId: 'tool-product-01', toolName: 'retailops_get_product',
       result: { status: 'FOUND', product: analysisProductFixture, evidenceIds: [analysisEvidenceFixture.id] },
-    });
-    const batch = trustedResult({
-      resultRef: 'result-batch-01', toolCallId: 'tool-batch-01', toolName: 'retailops_get_batch',
-      result: { status: 'FOUND', batch: analysisBatchFixture, evidenceIds: [analysisEvidenceFixture.id] },
     });
     const rawInput = createRetailOpsValidationMarkdownSnapshot({
       batch: analysisBatchFixture as any,
@@ -223,9 +324,8 @@ describe('RETAIL-06 controlled analysis Draft submission', () => {
       resultRef: 'result-markdown-01', toolCallId: 'tool-markdown-01', toolName: 'retailops_measure_markdown',
       result: markdownResult,
     });
-    for (const item of [product, batch, markdown]) {
-          context.dependencies.trustedResults.set(item.binding.resultRef, item);
-    }
+    for (const item of [product, markdown])
+      context.dependencies.trustedResults.set(item.binding.resultRef, item);
     const proposal = submitAnalysisDraft({
       disposition: 'ACTION_PROPOSED',
       rationale: '临期且模拟政策计算通过，形成待审查的调价候选。',
@@ -243,10 +343,48 @@ describe('RETAIL-06 controlled analysis Draft submission', () => {
 
   it('rolls back the Draft when revision persistence fails inside the transaction', () => {
     const context = setup();
-    seedProductRead(context.dependencies);
+    seedBatchRead(context.dependencies);
     vi.spyOn(context.revisions, 'appendRevision').mockImplementation(() => { throw new Error('synthetic persistence failure'); });
     expect(() => submitAnalysisDraft(noActionCommand, context.dependencies)).toThrow('synthetic persistence failure');
     vi.restoreAllMocks();
     expect(context.database.prepare('SELECT id FROM drafts').all()).toHaveLength(0);
   });
+  it('rolls back Draft, Operation and Revision when ACTION revision persistence fails', () => {
+    const context = setup();
+    const batch = seedBatchRead(context.dependencies);
+    const rawInput = createRetailOpsValidationMarkdownSnapshot({
+      batch: analysisBatchFixture as any,
+      policy: analysisPolicyFixture as any,
+      asOf: { basis: 'DATE_ONLY', value: '2026-12-02', timeZone: 'UTC' },
+      signal: new AbortController().signal,
+    });
+    const calculation = calculateMarkdownCandidates(rawInput);
+    const markdown = trustedResult({
+      resultRef: 'result-markdown-01',
+      toolCallId: 'tool-markdown-01',
+      toolName: 'retailops_measure_markdown',
+      result: {
+        status: 'PROPOSAL',
+        result: calculation,
+        businessApproval: 'REQUIRED',
+        executionAuthority: 'NONE',
+        dataClassification: 'SIMULATED',
+        sourceKinds: ['SIMULATED'],
+      },
+    });
+    context.dependencies.trustedResults.set(markdown.binding.resultRef, markdown);
+    vi.spyOn(context.revisions, 'appendRevision').mockImplementation(() => { throw new Error('synthetic persistence failure'); });
+    expect(() => submitAnalysisDraft({
+      disposition: 'ACTION_PROPOSED',
+      rationale: 'Synthetic rollback probe.',
+      uncertainties: ['SIMULATED inputs'],
+      resultRefs: [batch.binding.resultRef, markdown.binding.resultRef],
+      proposal: { resultRef: markdown.binding.resultRef, candidateOrdinal: calculation.candidates[0]!.inputOrdinal },
+    }, context.dependencies)).toThrow('synthetic persistence failure');
+    vi.restoreAllMocks();
+    expect(context.database.prepare('SELECT id FROM drafts').all()).toHaveLength(0);
+    expect(context.database.prepare('SELECT id FROM operations').all()).toHaveLength(0);
+    expect(context.database.prepare('SELECT draft_id FROM draft_revisions').all()).toHaveLength(0);
+  });
+
 });

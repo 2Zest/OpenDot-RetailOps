@@ -13,12 +13,18 @@ export type RetailOpsAnalysisScope = {
 
 export type RetailOpsAnalysisConfig = {
   readonly mode: typeof RETAILOPS_ANALYSIS_MODE;
+  /** First stable scope for legacy callers; submit binds the selected current Batch to its exact scope. */
   readonly scope: RetailOpsAnalysisScope;
+  /** Frozen allowlist for all scenarios in this isolated instance. */
+  readonly scopes: readonly RetailOpsAnalysisScope[];
   readonly providerId: string;
   readonly modelId: string;
   readonly api: string;
   readonly baseUrl: string;
+  /** Runtime identity includes the complete frozen scenario allowlist. */
   readonly fingerprint: string;
+  /** Budget identity is provider/instance scoped, so changing scenario never creates a fresh ledger. */
+  readonly budgetFingerprint: string;
 };
 
 function required(env: NodeJS.ProcessEnv, key: string): string {
@@ -26,6 +32,20 @@ function required(env: NodeJS.ProcessEnv, key: string): string {
   if (!value || value.trim() !== value || value.length > 512)
     throw new Error('RetailOps analysis configuration incomplete: ' + key);
   return value;
+}
+
+function parseScope(value: unknown): RetailOpsAnalysisScope | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const scope = value as Record<string, unknown>;
+  const expectedKeys = ['batchId', 'policyId', 'policyRevision', 'productId', 'skuId', 'storeId'];
+  if (Object.keys(scope).sort().join(',') !== expectedKeys.join(',')
+    || !Number.isSafeInteger(scope.storeId) || (scope.storeId as number) < 0
+    || !Number.isSafeInteger(scope.skuId) || (scope.skuId as number) < 0
+    || ['productId', 'batchId', 'policyId', 'policyRevision'].some((key) =>
+      typeof scope[key] !== 'string' || !(scope[key] as string).trim()
+        || (scope[key] as string).trim() !== scope[key] || (scope[key] as string).length > 128))
+    return undefined;
+  return scope as unknown as RetailOpsAnalysisScope;
 }
 
 export function retailOpsAnalysisConfig(
@@ -38,24 +58,45 @@ export function retailOpsAnalysisConfig(
   if (platform !== 'linux' || env.MINICLAW_DURABLE_RUNTIME?.trim().toLowerCase() !== 'true')
     throw new Error('RetailOps analysis mode requires Linux Node Durable');
 
+  const scopeRaw = env.MINICLAW_RETAILOPS_ANALYSIS_SCOPE;
+  const scopesRaw = env.MINICLAW_RETAILOPS_ANALYSIS_SCOPES;
+  if (scopeRaw !== undefined && scopesRaw !== undefined)
+    throw new Error('RetailOps analysis scope configuration is ambiguous');
+  let scopes: RetailOpsAnalysisScope[];
+  try {
+    if (scopesRaw !== undefined) {
+      if (!scopesRaw || scopesRaw.length > 8192)
+        throw new Error('RetailOps analysis scope configuration rejected');
+      const decoded: unknown = JSON.parse(scopesRaw);
+      if (!Array.isArray(decoded) || decoded.length < 1 || decoded.length > 8)
+        throw new Error('RetailOps analysis scope configuration rejected');
+      const parsed = decoded.map(parseScope);
+      if (parsed.some((item) => item === undefined))
+        throw new Error('RetailOps analysis scope configuration rejected');
+      scopes = parsed as RetailOpsAnalysisScope[];
+    } else {
+      if (!scopeRaw || scopeRaw.trim() !== scopeRaw || scopeRaw.length > 4096)
+        throw new Error('RetailOps analysis scope configuration rejected');
+      const scope = parseScope(JSON.parse(scopeRaw));
+      if (!scope) throw new Error('RetailOps analysis scope configuration rejected');
+      scopes = [scope];
+    }
+  } catch {
+    throw new Error('RetailOps analysis scope configuration rejected');
+  }
+
+  scopes.sort((left, right) => left.batchId.localeCompare(right.batchId));
+  const first = scopes[0]!;
+  if (new Set(scopes.map((scope) => scope.batchId)).size !== scopes.length
+    || scopes.some((scope) =>
+      scope.storeId !== first.storeId || scope.skuId !== first.skuId
+      || scope.productId !== first.productId || scope.policyId !== first.policyId
+      || scope.policyRevision !== first.policyRevision))
+    throw new Error('RetailOps analysis scenarios must share one Store/SKU/Product/Policy and unique Batches');
+
   const readStores = required(env, 'MINICLAW_RETAILOPS_READ_STORE_IDS')
     .split(',').map((value) => Number(value.trim()));
-  const raw = required(env, 'MINICLAW_RETAILOPS_ANALYSIS_SCOPE');
-  if (raw.length > 4096) throw new Error('RetailOps analysis scope configuration rejected');
-  let decoded: unknown;
-  try { decoded = JSON.parse(raw); } catch { throw new Error('RetailOps analysis scope configuration rejected'); }
-  if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded))
-    throw new Error('RetailOps analysis scope configuration rejected');
-  const scope = decoded as Record<string, unknown>;
-  const expectedKeys = ['batchId', 'policyId', 'policyRevision', 'productId', 'skuId', 'storeId'];
-  if (Object.keys(scope).sort().join(',') !== expectedKeys.join(',')
-    || !Number.isSafeInteger(scope.storeId) || (scope.storeId as number) < 0
-    || !Number.isSafeInteger(scope.skuId) || (scope.skuId as number) < 0
-    || ['productId', 'batchId', 'policyId', 'policyRevision'].some((key) =>
-      typeof scope[key] !== 'string' || !(scope[key] as string).trim()
-        || (scope[key] as string).trim() !== scope[key] || (scope[key] as string).length > 128))
-    throw new Error('RetailOps analysis scope configuration rejected');
-  if (readStores.length !== 1 || readStores[0] !== scope.storeId)
+  if (readStores.length !== 1 || readStores[0] !== first.storeId)
     throw new Error('RetailOps analysis store allowlist mismatch');
 
   const providerId = required(env, 'MINICLAW_RETAILOPS_ANALYSIS_PROVIDER_ID');
@@ -70,18 +111,27 @@ export function retailOpsAnalysisConfig(
       || modelId !== 'deepseek-flash')
       throw new Error('RetailOps analysis requires the pinned DeepSeek Anthropic Provider');
   }
-  const fingerprint = createHash('sha256').update(JSON.stringify({
-    mode, scope, providerId, modelId, api, baseUrl,
-    storeAllowlist: readStores,
+  const fingerprintPayload = scopes.length === 1
+    ? { mode, scope: first, providerId, modelId, api, baseUrl, storeAllowlist: readStores }
+    : { mode, scopes, providerId, modelId, api, baseUrl, storeAllowlist: readStores };
+  const fingerprint = createHash('sha256').update(JSON.stringify(fingerprintPayload), 'utf8').digest('hex');
+  const budgetFingerprint = createHash('sha256').update(JSON.stringify({
+    namespace: 'retail-06',
+    providerId,
+    modelId,
+    api,
+    baseUrl,
   }), 'utf8').digest('hex');
   return {
     mode: RETAILOPS_ANALYSIS_MODE,
-    scope: scope as unknown as RetailOpsAnalysisScope,
+    scope: first,
+    scopes,
     providerId,
     modelId,
     api,
     baseUrl,
     fingerprint,
+    budgetFingerprint,
   };
 }
 
