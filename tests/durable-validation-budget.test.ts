@@ -217,6 +217,51 @@ describe('Node Durable validation model budget ledger', () => {
     })).toThrow('DURABLE_VALIDATION_TOKEN_RESERVATION_REJECTED');
   });
 
+  it('extends only the retail-06 request cap to 14 and retains the prior ledger', () => {
+    const { storeDir } = makeStore();
+    const makeRetailReservation = () => reserveDurableValidationModelRequest({
+      storeDir,
+      sessionId,
+      configFingerprint,
+      modelId: 'analysis-fixed-model',
+      request: { contextWindow: 128000, maxOutputTokens: 2048, contextBytes: 100 },
+      ledgerNamespace: 'retail-06',
+    });
+    for (let index = 0; index < 7; index++) {
+      const admission = makeRetailReservation();
+      admission.dispatch();
+      admission.settle({ kind: 'done', usage: usage(100, 100) });
+    }
+    const priorIds = readDurableValidationBudget({
+      storeDir,
+      configFingerprint,
+      ledgerNamespace: 'retail-06',
+    }).calls.map((call) => call.id);
+
+    for (let index = 0; index < 7; index++) {
+      const admission = makeRetailReservation();
+      admission.dispatch();
+      admission.settle({ kind: 'done', usage: usage(100, 100) });
+    }
+    const retailLedger = readDurableValidationBudget({
+      storeDir,
+      configFingerprint,
+      ledgerNamespace: 'retail-06',
+    });
+    expect(retailLedger.calls).toHaveLength(14);
+    expect(retailLedger.calls.slice(0, 7).map((call) => call.id)).toEqual(priorIds);
+    expect(retailLedger.calls.every((call) => call.state === 'confirmed')).toBe(true);
+    expect(() => makeRetailReservation()).toThrow('DURABLE_VALIDATION_REQUEST_BUDGET_EXHAUSTED');
+
+    for (let index = 0; index < 12; index++) {
+      const admission = reserve(storeDir);
+      admission.dispatch();
+      admission.settle({ kind: 'done', usage: usage(100, 100) });
+    }
+    expect(() => reserve(storeDir)).toThrow('DURABLE_VALIDATION_REQUEST_BUDGET_EXHAUSTED');
+    expect(readDurableValidationBudget({ storeDir, configFingerprint }).calls).toHaveLength(12);
+  });
+
   it('shares one retail-06 ledger across two scenarios without resetting its approved cumulative cap', () => {
     const { storeDir } = makeStore();
     let totalOutput = 0;

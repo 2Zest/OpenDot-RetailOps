@@ -4,8 +4,8 @@
 - 分支：`feat/retail-06`
 - 基线：`4a09e84eee7a6e4145dd6b187b1f6de773f8ab98`
 - 起始 PR HEAD：`e2dfcfcc427447353658f7cb1eebbd38e6ececc5`
-- 当前节点：N1、N2 合成验收通过；R21 已补齐旧终态输入恢复门禁并验证上下文压缩；N3 仍为 PARTIAL，旧真实任务尚未重放，剩余 5 次请求不足以稳妥覆盖两个业务情景，等待一次性请求额度授权；N4–N6 未完成
-证据边界：本回执分别记录合成 Provider 工程验证与 N3 真实模型运行；真实运行及其 UNKNOWN 费用见 R20 和 G 节。本轮新增预算获批后没有发送 Provider 请求。
+- 当前节点：N1、N2 合成验收通过；R21 已补齐旧终态输入恢复门禁并压缩模型可见结果；N3 仍为 PARTIAL，用户已批准请求上限从 12 提至 14，原账本仍为 7 笔 confirmed，待同一隔离实例复核启动恢复后再执行两场景真实验收；N4–N6 未完成
+证据边界：本回执分别记录合成 Provider 工程验证与 N3 真实模型运行；真实运行及其 UNKNOWN 费用见 R20 和 G 节。R21 终态恢复与上下文修订以及请求额度更新测试未发送 Provider 请求。
 
 ## 节点结论
 
@@ -191,10 +191,10 @@ RETAIL-06 继续 IN_PROGRESS，不标记 DONE，不解锁 #28。
 
 #### P0-4 请求预算评估与 N3 状态
 
-- 当前原账本仍为 7/12 次 confirmed（剩余 5），输入 24,659/64,000（剩余 39,341，包含缓存读取口径），输出 3,404/16,384（剩余 12,980），单次最多 2,048，零自动重试，费用 UNKNOWN。本轮无预算预约、真实请求或账本变更。
+- 当前原账本为 7 笔 confirmed、0 reserved、0 dispatched、0 uncertain；用户已批准 `retail-06` 请求上限从 12 提至 14，剩余 7 次。输入 24,659/64,000（剩余 39,341，包含缓存读取口径），输出 3,404/16,384（剩余 12,980），单次最多 2,048，零自动重试，费用 UNKNOWN。更新限额不重置账本或历史记录。
 - 四笔已确认真实请求分别计为：input/cache-read/output = 393/1,024/171、1,887/1,536/485、2,391/3,840/194、243/6,272/1,047；按本地累计口径共消耗 input 17,586、output 1,897。最后一笔输入与缓存上下文已显著增加。
-- 保守估算临期 ACTION_PROPOSED 需约 4 个模型请求（业务事实读取、Markdown 候选、草案提交、最终回复）；非临期 NO_ACTION 需约 3 个请求（必要事实读取、草案提交、最终回复）。实际请求轮数依模型自主规划而变。现余 5 次不足以稳妥保证两项闭环完成，因此不启动真实任务。
-- **一次性差额申请：** 在同一隔离实例、原 `retail-06` 账本及其余额度上，仅将请求上限由 12 提至 14（新增 2 次）；输入仍 64,000、累计输出仍 16,384、每次最多 2,048、零自动重试。费用仍可能 UNKNOWN，所有门禁 fail-closed；不更换 Session/实例/Provider，不重置账本。此申请等待用户授权，授权前不发真实模型请求。
+- 保守估算临期 ACTION_PROPOSED 需约 4 个模型请求（业务事实读取、Markdown 候选、草案提交、最终回复）；非临期 NO_ACTION 需约 3 个请求（必要事实读取、草案提交、最终回复）。实际请求轮数依模型自主规划而变。用户批准新增 2 次后，额度刚好覆盖估算下限，没有额外重试余量；若实际调用超出剩余额度或出现 usage/账本异常，立即停止并保留失败状态。
+- **一次性额度已批准：** 在同一隔离实例和原 `retail-06` 账本上将请求上限调整为 14；累计输入 64,000、累计输出 16,384、单次输出 2,048、零自动重试保持不变。代码门限与合成测试已更新；对原账本只读核对仍为 7 笔 confirmed、0 reserved/dispatched/uncertain，更新前后记录不删除、不重置。费用 UNKNOWN，本地请求/token 门禁不是 Provider 金额硬上限。
 
 #### R21 验证结果
 
@@ -202,7 +202,7 @@ RETAIL-06 继续 IN_PROGRESS，不标记 DONE，不解锁 #28。
 |---|---:|---|
 | `npm run build` | 0 | 根项目与 RetailOps 构建通过 |
 | `npm run typecheck` | 0 | 根与 personal-agent 类型检查通过 |
-| `npm test -- --run --reporter=dot tests/ipc-delivery-startup-recovery.test.ts tests/product-runtime-store.test.ts tests/product-runtime-http.test.ts tests/retailops-analysis-runtime.test.ts` | 0 | 4 个文件、18/18 测试通过；含 terminal failure 重启门禁、合法原生恢复及完整 RetailOps 合成业务链 |
+| `npm test -- --run --reporter=dot tests/durable-validation-budget.test.ts tests/ipc-delivery-startup-recovery.test.ts tests/product-runtime-store.test.ts tests/product-runtime-http.test.ts tests/retailops-analysis-runtime.test.ts` | 0 | 5 个文件、35/35 测试通过；含 14 次零售预算门限、failed input 重启不重放、合法原生恢复及两类完整合成业务链 |
 | `npm --prefix apps/retailops test -- --run --reporter=dot` | 0 | 23 个文件、218/218 测试通过 |
 | `npm run docs:check` | 0 | 303 个 Markdown 文件通过 |
 | `git diff --check` | 0 | 通过 |
@@ -221,4 +221,4 @@ RETAIL-06 继续 IN_PROGRESS，不标记 DONE，不解锁 #28。
 
 ### G.1 最新预算状态
 
-64,000 上限下，同一账本剩余请求 5 次、输入额度 39,341、输出额度 12,980。仍以原 12 次请求、16,384 输出、单次 2,048 和零重试为界；新增额度尚未用于任何 Provider 请求。已确认费用与历史 UNKNOWN 不变。完整真实验收继续 PARTIAL。
+同一账本已按批准更新至最多 14 次请求，当前仍为 7 笔 confirmed、剩余 7 次；输入额度余 39,341，输出额度余 12,980，单次最多 2,048、零重试。此次 cap 更新未改写调用历史或用量，真实验收下一步仍需先验证隔离实例恢复路径；费用 UNKNOWN，验收继续 PARTIAL。
