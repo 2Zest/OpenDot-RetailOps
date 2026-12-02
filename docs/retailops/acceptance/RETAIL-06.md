@@ -4,7 +4,7 @@
 - 分支：`feat/retail-06`
 - 基线：`4a09e84eee7a6e4145dd6b187b1f6de773f8ab98`
 - 起始 PR HEAD：`e2dfcfcc427447353658f7cb1eebbd38e6ececc5`
-- 当前节点：N1、N2 完成；N3 真实模型验收待单独授权；N4–N6 未完成
+- 当前节点：N1、N2 合成验收通过；R20 持久化证据与合成 Product Runtime 收口通过；N3 等待新的真实运行授权及输入预算补充；N4–N6 未完成
 证据边界：本回执的运行验证全部使用合成 Provider；没有发送真实模型请求。
 
 ## 节点结论
@@ -49,7 +49,7 @@
 | `npm test -- --run --reporter=dot tests/retailops-analysis-runtime.test.ts tests/durable-validation-budget.test.ts tests/pi-durable-runtime.test.ts` | 退出码 0；3 个文件、26/26 测试通过 |
 | `npm run typecheck`（R19） | 退出码 0 |
 | `npm run build:all`（R19） | 退出码 1；Backend 与 Web build 通过，Agent Runner 在 `container/agent-runner/src/runtime/pi/pi-runtime.ts:209` 报 TS2322：Pi AI model 类型不兼容。调查到根依赖 `@earendil-works/pi-ai@1.3.0` 与 Pi Coding Agent 0.84.2 的嵌套 `pi-ai@0.84.2` 类型并存；本次未改依赖或 Runner 源码。 |
-| `npm test -- --run --reporter=dot`（R19 全量） | 退出码 1；Vitest 汇总 556 passed、9 failed、44 skipped（4011 tests）；12 个测试文件失败、13 个跳过。失败未与基线逐项对照，不能认定为历史失败。输出中可见 `tests/retailops-product-tools.test.ts` 的一项断言收到 `INVALID_ARGUMENTS`（日期窗口无序或超界），而该测试期待 `DATA_SOURCE_UNAVAILABLE`；其余失败需按原始日志进一步归类。 |
+| `npm test -- --run --reporter=dot`（R19 历史全量） | 退出码 1；历史记录为 9 failed、44 skipped。基线对照已在下方 R20 完成；此行保留历史，不作为本轮结果。 |
 
 定向覆盖包括：NO_ACTION 空操作、非法空操作拒绝、旧 Draft/Revision 形状与规范摘要兼容、跨 Tool Call ID 的业务幂等及异参冲突、未知/跨实体/过期/未持久化 Evidence 拒绝、批次实体变更拒绝、商品或批次质量/到期/库存事实不足拒绝、仅由可信 SIMULATED 计算形成 Operation、事务失败回滚、analysis 模式非法配置拒绝、工具精确 allowlist、正式 Product API 与 Node Durable、原生身份绑定、SIGKILL 后从原生已完成 Tool Result 恢复而不重复读取、DRAFTED Revision/Trace 持久化、独立预算账本、uncertain 保护及旧 namespace 上限不变。
 
@@ -84,3 +84,57 @@ R19 在既有 PR #105 上补齐下列工程约束，不创建新的 Runtime、Tr
 - **计量与预算：** 首次真实任务共 3/12 笔 Provider 请求，均 confirmed；账本汇总 input 2,721、cache read 4,352、output 1,507 Token（单次输出分别 142、231、1,134；totalTokens 字段合计 8,580）。本地 cost 字段为 0，不能解释为免费或 Provider 账单金额；实际金额保持 UNKNOWN。没有 reserved、dispatched 或 uncertain 请求；账本未清除或重置。真实数据仅为隔离数据库中的 SIMULATED fixture，未接入真实商超数据。
 - **故障定位与修订：** createRetailOpsValidationMarkdownSnapshot 的政策来源曾写死 R11 fixture ID/revision；动态授权的 r19-simulated-v1 因领域 Schema 的精确 Policy 绑定检查而被拒绝。已在本 PR 改为从宿主传入的当前 Policy ID/revision 生成来源，并增加不同 ID/revision 的回归测试。修订后 RetailOps 包全量 218/218、根目录 Agent/预算/Durable 定向 26/26、根 build、typecheck 通过；使用更新后的本地函数直接对隔离库两个 SIMULATED 批次测算均返回 CALCULATED/ordinal 0，此确定性调用不计作真实模型或 Product Runtime 验收；未以修订代码再次调用真实模型。
 - **停止与证据保存：** 因真实工具路径出现完整性错误，按原验收停止条件停止真实 N3；未启动非临期第二任务，也未重试临期任务。Session/Submission/Task 原生记录及隔离 SQLite 位于 /home/szz_user/.local/state/opendot-retailops-r19-analysis/app/data/db/，服务日志位于该实例 logs/analysis-server.log（权限 0600）；以上均为本机证据，不含凭据且未纳入 Git。RETAIL-06 整体保持 IN_PROGRESS，N3 仍为 PARTIAL。
+
+## R20 持久化证据收口与工程回归对照（2026-12-02）
+
+本节记录 R20 对现有 PR #105 的增量结果。基线为 `4a09e84eee7a6e4145dd6b187b1f6de773f8ab98`，执行分支为 `feat/retail-06`。没有执行新的真实模型调用，未改依赖、锁文件、Pi SDK、Agent Runner 源码或测试断言。
+
+### A. 当前 Submission 的持久化 Evidence
+
+- 移除了进程生命周期 `Map` 作为可信来源。草案提交时仅从 `adapter.productToolResults` 返回的当前原生 Submission 持久化结果集合重建本地可信引用；仍验证 Submission/Task/Session 身份、工具参数摘要、结果摘要与当前授权范围。
+- 对四个只读工具分别校验其成功状态（商品/批次 `FOUND`、需求估算 `COMPLETED`、临期测算 `PROPOSAL`）。允许列表中的结构化 `REJECTED` 结果会被排除，不能成为 Evidence；未识别状态、成功结果缺少可信绑定或绑定不符仍 fail-closed。
+- 新增确定性产品入口回归：当前任务的正常 `DATA_SOURCE_UNAVAILABLE` 失败结果不会被当成 Evidence，也不会使同一任务已持久化的有效 Batch 结果失效。提交仅凭持久化 Batch 结果完成 NO_ACTION。另有单测断言结构化 `NOT_FOUND` 失败结果不能保存 Draft。未引入新的持久化系统。
+
+### B. 正式 Product Runtime 的合成临期链
+
+- 通过正式 Product Runtime 和 Node Durable 合成 Provider 执行 ACTION_PROPOSED 产品路径；运行所用 Policy ID/revision 明确非原 R11 legacy fixture 绑定。
+- 集成断言覆盖 Batch 内容与实体 allowlist 一致、临期测算成功并给出合法 candidate ordinal `0`、受控提交成功、Operation 为 `PROPOSED`、DraftRevision 为 `DRAFTED`，以及 Evidence 来源/摘要/任务绑定、Trace 和 Canonical Digest。
+- 此证据是确定性合成 Provider 的正式产品链验证，不是模型自主规划或真实模型运行。该测试文件 2/2 通过，包含非 legacy 政策来源下的 ACTION_PROPOSED 路径。
+
+### C. 固定基线与功能分支回归
+
+固定基线 worktree 与功能 worktree 使用相同 Node v24.22.3、相同 lockfile、同一已安装 node_modules（通过 worktree 间软链接复用），没有依赖版本差异。基线提交为本节所列正式集成 SHA。
+
+| 命令 | 基线 `4a09e84` | R20 功能分支 | 判定 |
+|---|---|---|---|
+| `npm run build:all` | 退出码 1 | 退出码 1 | 两边均由未修改的 `container/agent-runner/src/runtime/pi/pi-runtime.ts:209` 报 TS2322；根 `pi-ai@1.3.0` 的 Model 含 Mistral compat 类型，而 Pi Coding Agent 内嵌 `pi-ai@0.84.2` 的 Model 不含该成员。Backend/Web 构建通过。已复现为固定基线问题，本 PR 不改 Runner 或依赖。 |
+| `npm test -- --run --reporter=dot` | 退出码 1；12 文件失败、552 通过、13 跳过；9 个失败测试，3,938 通过、44 跳过 | 退出码 1；13 文件失败、555 通过、13 跳过；11 个失败测试，3,957 通过、44 跳过 | 两边共有的 9 个失败测试签名一致；功能分支新增 21 项测试中 19 项通过。额外 2 项为 brand-assets 像素摘要失败；对固定基线及功能分支分别单独运行同一测试后均以相同 `icon-128`/ICNS `ic07` 像素摘要差异失败，故归为已有资产/测试顺序环境问题，不是 R20 改动导致。保留失败，不修改断言。 |
+| `npm test -- --run tests/brand-assets.test.ts --reporter=dot`（两 worktree 各运行一次） | 退出码 1；2 项失败 | 退出码 1；2 项失败 | 两边均为相同 `45974f…` 与 `ec44b2…` 渲染像素摘要差异；全量套件中的基线运行未出现该失败，单文件运行可在两边复现，具有测试顺序/环境差异。 |
+| `npm run typecheck` | — | 退出码 0 | 当前根类型检查通过。 |
+| `npm run build` | — | 退出码 0 | 根构建通过。 |
+| `npm --prefix apps/retailops test -- --run --reporter=dot` | — | 退出码 0；23 文件、218/218 测试通过 | RetailOps 包回归通过。 |
+| `npm test -- --run tests/retailops-analysis-runtime.test.ts` | — | 退出码 0；2/2 测试通过 | 正式 Product Runtime 合成路径通过。 |
+| `npm --prefix apps/retailops test -- --run test/unit/submit-analysis-draft.test.ts --reporter=dot` | — | 退出码 0；10/10 测试通过 | 失败结果不作为 Evidence 的定向回归通过。 |
+| `npm run docs:check` | — | 退出码 0；303 个 Markdown 文件 | 文档一致性通过。 |
+| `git diff --check` | — | 退出码 0 | 空白检查通过。 |
+
+全量日志保存在本机 `/tmp/r20-baseline-full-test.log`、`/tmp/r20-feature-full-test.log`、`/tmp/r20-baseline-build-all.log`、`/tmp/r20-feature-build-all-recheck.log`；未将大型原始日志或环境生成的 PNG/ICNS/manifest 产物加入 PR。共同失败清单保留原始记录：套件加载失败为 cloud-goal-admission、routes-personal-goals、device-nodes、github-goals、routes-team-overview；进程/Handoff 超时为 coding-observability-product-http、mem0-coding-product-http、runner-openai-conversation-http（2 项）；跨进程锁为 browser-target-policy；IPC 观察为 mem0-coding-ipc-watch-product（2 项）；另有 pocket-features 与 RetailOps 日期窗口断言。`retailops-product-tools.test.ts` 仍是期望 `DATA_SOURCE_UNAVAILABLE`、实际收到日期窗口 `INVALID_ARGUMENTS`；该签名在固定基线与 PR 两边一致。
+
+### D. N3 预算可行性与当前状态
+
+- 保留首次真实失败 Submission 和三笔 confirmed 请求；本轮未新增真实调用。账本仍为 3/12 次请求，费用 `UNKNOWN`。已确认用量为输入 2,721、缓存读取 4,352、输出 1,507 Token；本地预算将缓存读取计入输入累计，因此已消费输入 7,073，剩余请求 9 次、输入 12,927、输出 14,877，单次输出上限 2,048，自动重试 0。
+- 这三次请求分别预留输入估算 3,394、5,836、6,693（合计 15,923），最终确认用量低于预留。此前三次只完成商品/批次读取和失败的 Markdown 测算，尚未生成 Draft。完整临期 ACTION_PROPOSED 链至少还需提交草案及终态响应；另一个非临期任务还需独立完成工具选择、必要查询、草案/NO_ACTION 提交和终态响应。
+- 现有账本剩余输入额度不足以证明两项完整任务可在不触及中途预算拒绝的情况下完成：仅把先前失败尝试的已确认输入用量按两场景各一份估算就为 14,146，已超过剩余 12,927，且尚未计入两个成功收尾所需的额外上下文。因为真实模型会自主决定工具轮次，不能精确预知额外输入预约；本次停止，不发起新的 Submission，不重放旧 Submission，不切换实例/账本来扩大额度。
+- **继续申请建议：** 在原实例、原 `retail-06` 累计账本和剩余 9 次请求上限下，将累计输入上限从 20,000 提高到 32,000（追加 12,000 输入 Token）；累计输出上限仍为 16,384、每次 2,048、零自动重试。该额度只是本地 Token admission，不是供应商费用保证；实际费用仍可能为 `UNKNOWN`。此变更必须由用户单独批准后才能继续真实验收。模型自主工具路径、两个场景的成功草案、真实 Trace/Evidence 和数据完整性仍未验收。
+
+## R20 节点矩阵及结论
+
+| 节点 | 当前结论 | 本轮说明 |
+|---|---|---|
+| N1–N2 | PASS（合成/工程范围） | 保留此前节点证据；R20 补齐当前 Submission 持久化 Evidence 与正式合成 ACTION 路径。 |
+| N3 | PARTIAL / 等待授权 | 首次真实临期 Submission 失败记录保留；两项新真实任务未运行，等待追加输入预算批准。 |
+| N4 | PARTIAL | 结构化 Draft/Operation/Revision 及摘要绑定的合成行为已验证；真实动态情景尚未通过。 |
+| N5 | PARTIAL | 218/218 RetailOps 包测试及定向测试通过；全量回归保留固定基线失败，build:all 保留固定基线 TS2322。 |
+| N6 | NOT_READY | PR #105 仍为 Draft；须待真实 N3 完成或按主控审查接受的验收范围调整后再进入最终 Review。 |
+
+RETAIL-06 整体保持 `IN_PROGRESS`，Issue 不标 DONE，#28 不解锁。

@@ -528,6 +528,42 @@ function collectAnalysisResultMetadata(
   };
 }
 
+const retailOpsReadSuccessStatus = {
+  retailops_get_product: 'FOUND',
+  retailops_get_batch: 'FOUND',
+  retailops_estimate_demand: 'COMPLETED',
+  retailops_measure_markdown: 'PROPOSAL',
+} as const;
+
+const retailOpsReadFailureCodes = new Set([
+  'INVALID_ARGUMENTS',
+  'NOT_FOUND',
+  'OUT_OF_SCOPE',
+  'DATA_SOURCE_UNAVAILABLE',
+  'SOURCE_AMBIGUOUS',
+  'DATA_INTEGRITY_ERROR',
+  'TOOL_CANCELLED',
+  'TOOL_TIMEOUT',
+]);
+
+function retailOpsReadSuccessStatusFor(toolName: string): string | undefined {
+  switch (toolName) {
+    case 'retailops_get_product': return retailOpsReadSuccessStatus.retailops_get_product;
+    case 'retailops_get_batch': return retailOpsReadSuccessStatus.retailops_get_batch;
+    case 'retailops_estimate_demand': return retailOpsReadSuccessStatus.retailops_estimate_demand;
+    case 'retailops_measure_markdown': return retailOpsReadSuccessStatus.retailops_measure_markdown;
+    default: return undefined;
+  }
+}
+
+function isStructuredRetailOpsReadFailure(
+  value: Record<string, unknown>,
+): boolean {
+  return value.status === 'REJECTED'
+    && typeof value.code === 'string'
+    && retailOpsReadFailureCodes.has(value.code);
+}
+
 function retailOpsAnalysisTaskBinding(source: {
   readonly inputs: readonly { readonly submissionId: number }[];
   readonly generationTaskId: number;
@@ -1916,7 +1952,6 @@ export class ProductRuntimeService {
         };
       },
     });
-    const analysisToolResults = new Map<string, TrustedAnalysisToolResult>();
     const retailOpsTools = validationConfig ? [] : (() => {
       const scopedRetailOps = analysisScope ?? validationScope;
       const configuredStoreIds = retailOpsReadStoreAllowlist();
@@ -2060,8 +2095,10 @@ export class ProductRuntimeService {
                 return definition.execute(args, { signal: context.abortSignal });
               },
             );
+            const expectedSuccessStatus = retailOpsReadSuccessStatusFor(definition.name);
             if (!analysisScope || !result || typeof result !== 'object'
-              || !['FOUND', 'COMPLETED', 'PROPOSAL'].includes(String((result as Record<string, unknown>).status)))
+              || expectedSuccessStatus === undefined
+              || (result as Record<string, unknown>).status !== expectedSuccessStatus)
               return { output: [{ type: 'text' as const, text: JSON.stringify(result) }] };
             const analysisSourceAfter = await adapter.productToolSource(api.conversationId, api.taskId);
             const analysisTaskAfter = retailOpsAnalysisTaskBinding(analysisSourceAfter);
@@ -2099,11 +2136,6 @@ export class ProductRuntimeService {
                   ? 'HISTORICAL'
                   : 'CURRENT',
             });
-            analysisToolResults.set(resultRef, {
-              binding,
-              argumentsDigest: binding.argumentsDigest,
-              result: structuredClone(result),
-            });
             const visible = {
               ...(result as Record<string, unknown>),
               analysisResultRef: resultRef,
@@ -2116,7 +2148,10 @@ export class ProductRuntimeService {
       );
 
       if (!analysisScope) return registeredReads;
-      const createSubmitTool = (scope: RetailOpsAnalysisScope) =>
+      const createSubmitTool = (
+        scope: RetailOpsAnalysisScope,
+        trustedResults: ReadonlyMap<string, TrustedAnalysisToolResult> = new Map(),
+      ) =>
         createRetailOpsSubmitAnalysisDraftTool({
           dependencies(context) {
             const verify = () => {
@@ -2140,7 +2175,7 @@ export class ProductRuntimeService {
               taskId: context.taskId,
               submitCallId: context.callId,
               idempotencyKey: sessionId + ':' + context.taskId,
-              trustedResults: analysisToolResults,
+              trustedResults,
               authorize: verify,
               transaction: <T>(action: () => T extends PromiseLike<unknown> ? never : T) =>
                 withRetailOpsTransaction(database, action),
@@ -2184,6 +2219,7 @@ export class ProductRuntimeService {
             submitCallId: api.callId,
             resultRecords: persistedResults,
           });
+          const trustedResults = new Map<string, TrustedAnalysisToolResult>();
           for (const persisted of persistedResults) {
             const parsedToolName = analysisToolNameSchema.safeParse(persisted.toolName);
             if (!parsedToolName.success) continue;
@@ -2196,6 +2232,9 @@ export class ProductRuntimeService {
             } catch {
               throw new Error('RETAILOPS_ANALYSIS_NATIVE_RESULT_INVALID');
             }
+            if (isStructuredRetailOpsReadFailure(payload)) continue;
+            if (payload.status !== retailOpsReadSuccessStatusFor(parsedToolName.data))
+              throw new Error('RETAILOPS_ANALYSIS_NATIVE_RESULT_STATUS_INVALID');
             const binding = analysisToolResultBindingSchema.safeParse(payload.analysisResultBinding);
             if (!binding.success)
               throw new Error('RETAILOPS_ANALYSIS_NATIVE_BINDING_MISSING');
@@ -2218,7 +2257,7 @@ export class ProductRuntimeService {
               digestAnalysisData(rawResult) !== value.resultDigest
             )
               throw new Error('RETAILOPS_ANALYSIS_NATIVE_BINDING_MISMATCH');
-            analysisToolResults.set(value.resultRef, {
+            trustedResults.set(value.resultRef, {
               binding: value,
               argumentsDigest: value.argumentsDigest,
               result: rawResult,
@@ -2227,7 +2266,7 @@ export class ProductRuntimeService {
           const command = submitAnalysisDraftCommandSchema.safeParse(args);
           if (!command.success) throw new Error('RETAILOPS_ANALYSIS_COMMAND_INVALID');
           const referencedBatchResults = command.data.resultRefs
-            .map((resultRef) => analysisToolResults.get(resultRef))
+            .map((resultRef) => trustedResults.get(resultRef))
             .filter((item): item is TrustedAnalysisToolResult =>
               item !== undefined && item.binding.toolName === 'retailops_get_batch');
           const selectedScopes = referencedBatchResults.map((item) => {
@@ -2237,7 +2276,7 @@ export class ProductRuntimeService {
           if (selectedScopes.length === 0 || selectedScopes.some((scope) => scope === undefined)
             || selectedScopes.some((scope) => scope!.batchId !== selectedScopes[0]!.batchId))
             throw new Error('RETAILOPS_ANALYSIS_SCOPE_REJECTED');
-          const scopedSubmitTool = createSubmitTool(selectedScopes[0]!);
+          const scopedSubmitTool = createSubmitTool(selectedScopes[0]!, trustedResults);
           const saved = scopedSubmitTool.execute(args, {
             sessionId,
             taskId: taskBinding.taskId,

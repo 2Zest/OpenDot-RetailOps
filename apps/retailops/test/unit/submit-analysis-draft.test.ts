@@ -190,6 +190,20 @@ describe('RETAIL-06 controlled analysis Draft submission', () => {
     expect(() => submitAnalysisDraft(noActionCommand, context.dependencies))
       .toThrow('Tool Result is absent');
 
+    const rejectedContext = setup();
+    const rejected = trustedResult({
+      resultRef: 'result-rejected-batch',
+      toolCallId: 'tool-batch-rejected',
+      toolName: 'retailops_get_batch',
+      result: { status: 'REJECTED', code: 'NOT_FOUND', message: 'Batch unavailable' },
+    });
+    rejectedContext.dependencies.trustedResults.set(rejected.binding.resultRef, rejected);
+    expect(() => submitAnalysisDraft({
+      ...noActionCommand,
+      resultRefs: [rejected.binding.resultRef],
+    }, rejectedContext.dependencies)).toThrow('result status is not valid');
+    expect(rejectedContext.database.prepare('SELECT id FROM drafts').all()).toHaveLength(0);
+
     const productOnly = trustedResult({
       resultRef: 'result-batch-01', toolCallId: 'tool-product-01', toolName: 'retailops_get_product',
       result: { status: 'FOUND', product: analysisProductFixture, evidenceIds: [analysisEvidenceFixture.id] },

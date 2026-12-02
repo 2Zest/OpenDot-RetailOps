@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, expect, test } from 'vitest';
+import { calculateDraftRevisionDigest, canonicalSha256 } from '../apps/retailops/src/domain/decision/draft-revision.js';
 import { assertRetailOpsAnalysisTool, retailOpsAnalysisConfig } from '../src/personal-agent/retailops-analysis-policy.js';
 import { ANALYSIS_AGENT_PROFILE } from '../apps/retailops/src/application/agents/analysis-agent-profile.js';
 import {
@@ -191,6 +192,30 @@ function findAnalysisResultRefFor(
   return undefined;
 }
 
+function findAnalysisToolResult(
+  value: unknown,
+  matches: (row: Record<string, any>) => boolean,
+): Record<string, any> | undefined {
+  if (typeof value === 'string') {
+    try { return findAnalysisToolResult(JSON.parse(value), matches); } catch { return undefined; }
+  }
+  if (!value || typeof value !== 'object') return undefined;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const result = findAnalysisToolResult(item, matches);
+      if (result) return result;
+    }
+    return undefined;
+  }
+  const row = value as Record<string, any>;
+  if (matches(row)) return row;
+  for (const item of Object.values(row)) {
+    const result = findAnalysisToolResult(item, matches);
+    if (result) return result;
+  }
+  return undefined;
+}
+
 function event(name: string, data: unknown): string {
   return `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
 }
@@ -341,6 +366,8 @@ function seedRetailOpsData() {
 }
 
 test('formal Product API recovers native evidence and persists synthetic NO_ACTION and ACTION_PROPOSED drafts', async () => {
+  expect(analysisScopeFixture.policyId).not.toBe('r11-simulated-policy');
+  expect(analysisScopeFixture.policyRevision).not.toBe('r11-simulated-policy');
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'retailops-analysis-http-'));
   fs.mkdirSync(path.join(root, 'home'));
   fs.mkdirSync(path.join(root, 'config'));
@@ -363,6 +390,21 @@ test('formal Product API recovers native evidence and persists synthetic NO_ACTI
         args: { batchId: analysisScopeFixture.batchId },
       }, ordinal);
     } else if (ordinal === 2) {
+      const args = {
+        storeId: analysisScopeFixture.storeId,
+        skuId: analysisScopeFixture.skuId,
+        method: 'HISTORICAL_MEAN',
+        sourceWindow: { start: '2010-01-01', end: '2010-01-02' },
+        targetWindow: { start: '2099-01-01', end: '2099-01-01' },
+      };
+      toolCalls.push({ name: 'retailops_estimate_demand', input: args });
+      response = messageSse({
+        type: 'tool', name: 'retailops_estimate_demand', id: 'toolu-demand-no-data', args,
+      }, ordinal);
+    } else if (ordinal === 3) {
+      const failedResult = findAnalysisToolResult(body.messages, (row) => row.status === 'REJECTED');
+      if (failedResult?.code !== 'DATA_SOURCE_UNAVAILABLE')
+        providerFixtureErrors.push('Expected the missing demand window to return DATA_SOURCE_UNAVAILABLE before draft submission');
       const resultRef = findAnalysisResultRef(body.messages);
       if (!resultRef) throw new Error('Synthetic provider did not observe the prior native Tool Result');
       const args = {
@@ -373,13 +415,13 @@ test('formal Product API recovers native evidence and persists synthetic NO_ACTI
       };
       toolCalls.push({ name: 'retailops_submit_analysis_draft', input: args });
       response = messageSse({ type: 'tool', name: 'retailops_submit_analysis_draft', id: 'toolu-submit-draft', args }, ordinal);
-    } else if (ordinal === 4) {
+    } else if (ordinal === 5) {
       const args = { batchId: analysisScopeFixture.batchId };
       toolCalls.push({ name: 'retailops_get_batch', input: args });
       response = messageSse({
         type: 'tool', name: 'retailops_get_batch', id: 'toolu-read-non-expiring-batch', args,
       }, ordinal);
-    } else if (ordinal === 5) {
+    } else if (ordinal === 6) {
       const args = {
         batchId: analysisScopeFixture.batchId,
         policyId: analysisScopeFixture.policyId,
@@ -389,11 +431,21 @@ test('formal Product API recovers native evidence and persists synthetic NO_ACTI
       response = messageSse({
         type: 'tool', name: 'retailops_measure_markdown', id: 'toolu-measure-markdown', args,
       }, ordinal);
-    } else if (ordinal === 6) {
+    } else if (ordinal === 7) {
       const batchRef = findAnalysisResultRefFor(body.messages, (row) =>
         row.status === 'FOUND' && row.analysisResultBinding?.toolCallId === 'toolu-read-non-expiring-batch');
       const markdownRef = findAnalysisResultRefFor(body.messages, (row) =>
         row.status === 'PROPOSAL' && row.analysisResultBinding?.toolCallId === 'toolu-measure-markdown' && Array.isArray(row.result?.candidates));
+      const markdownResult = findAnalysisToolResult(body.messages, (row) =>
+        row.status === 'PROPOSAL' && row.analysisResultBinding?.toolCallId === 'toolu-measure-markdown');
+      if (!markdownResult
+        || markdownResult.result?.status !== 'CALCULATED'
+        || markdownResult.result?.inputSnapshot?.batch?.id !== analysisScopeFixture.batchId
+        || markdownResult.result?.inputSnapshot?.policy?.id !== analysisPolicyFixture.id
+        || markdownResult.result?.inputSnapshot?.policy?.revision !== analysisPolicyFixture.revision
+        || !markdownResult.result?.candidates?.some((candidate: Record<string, unknown>) =>
+          candidate.inputOrdinal === 0 && candidate.status === 'CALCULATED' && candidate.hardRulesPassed === true))
+        providerFixtureErrors.push('Markdown product result did not bind the authorized non-legacy policy and a valid candidate ordinal');
       if (!batchRef || !markdownRef) {
         providerFixtureErrors.push(JSON.stringify({
           batchRef,
@@ -490,12 +542,12 @@ test('formal Product API recovers native evidence and persists synthetic NO_ACTI
     callId: 'toolu-read-batch',
     toolName: 'retailops_get_batch',
   });
-  expect(capturedRequests).toHaveLength(2);
+  expect(capturedRequests).toHaveLength(3);
   expect(providerActive.size).toBe(0);
   const partialLedger = JSON.parse(fs.readFileSync(
     path.join(root, 'data', 'db', 'retailops', 'retail-06', 'model-budgets', 'instance.json'), 'utf8',
   )) as { calls: { state: string }[] };
-  expect(partialLedger.calls).toHaveLength(2);
+  expect(partialLedger.calls).toHaveLength(3);
   expect(partialLedger.calls.every((call) => call.state === 'confirmed')).toBe(true);
 
   // The prior Batch Tool Result was read from the native Pi Durable checkpoint.
@@ -514,7 +566,7 @@ test('formal Product API recovers native evidence and persists synthetic NO_ACTI
     return snapshot.status === 200 && snapshot.body.inputs?.some((input: { state: string }) => input.state === 'completed');
   });
 
-  expect(capturedRequests).toHaveLength(3);
+  expect(capturedRequests).toHaveLength(4);
   const visibleTools = capturedRequests[0]!.tools.map((tool: { name: string }) => tool.name).sort();
   expect(visibleTools).toEqual([
     'retailops_estimate_demand',
@@ -523,8 +575,10 @@ test('formal Product API recovers native evidence and persists synthetic NO_ACTI
     'retailops_measure_markdown',
     'retailops_submit_analysis_draft',
   ]);
-  expect(toolCalls).toHaveLength(1);
-  expect(toolCalls[0]!.name).toBe('retailops_submit_analysis_draft');
+  expect(toolCalls.slice(0, 2).map((call) => call.name)).toEqual([
+    'retailops_estimate_demand',
+    'retailops_submit_analysis_draft',
+  ]);
   const completedRuntime = await request(runtimeUrl);
   const database = openRetailOpsDatabase(path.join(root, 'data', 'retailops', 'retailops.sqlite'));
   try {
@@ -563,9 +617,10 @@ test('formal Product API recovers native evidence and persists synthetic NO_ACTI
   expect(capturedRequests, JSON.stringify(capturedRequests.map((request, index) => ({
     index: index + 1,
     tail: request.messages?.slice(-2),
-  }))).slice(-12000)).toHaveLength(7);
+  }))).slice(-12000)).toHaveLength(8);
   expect(providerFixtureErrors, providerFixtureErrors.join(' ')).toEqual([]);
   expect(toolCalls.map((call) => call.name)).toEqual([
+    'retailops_estimate_demand',
     'retailops_submit_analysis_draft',
     'retailops_get_batch',
     'retailops_measure_markdown',
@@ -587,6 +642,32 @@ test('formal Product API recovers native evidence and persists synthetic NO_ACTI
       initialStatus: 'DRAFTED',
       content: { analysisDecision: { disposition: 'ACTION_PROPOSED' } },
     });
+    expect(actionRevision.canonicalDigest).toBe(
+      calculateDraftRevisionDigest(actionRevision.contractVersion, actionRevision.content),
+    );
+    expect(actionRevision.content.inputSnapshot).toMatchObject({
+      productIds: [analysisProductFixture.id],
+      batchIds: [analysisBatchFixture.id],
+      policyId: analysisPolicyFixture.id,
+      policyRevision: analysisPolicyFixture.revision,
+    });
+    expect(actionRevision.content.evidenceDigests).toEqual([{
+      evidenceId: analysisEvidenceFixture.id,
+      canonicalDigest: canonicalSha256(analysisEvidenceFixture),
+    }]);
+    expect(actionRevision.content.analysisDecision.evidenceBindings.map(
+      (binding: { toolCallId: string }) => binding.toolCallId,
+    ).sort()).toEqual(['toolu-measure-markdown', 'toolu-read-non-expiring-batch']);
+    expect(actionRevision.content.analysisDecision.operationBindings).toMatchObject([{
+      candidateOrdinal: 0,
+      resultRef: expect.any(String),
+      toolCallId: 'toolu-measure-markdown',
+    }]);
+    expect(actionRevision.trace.toolCallIds).toEqual(expect.arrayContaining([
+      'toolu-read-non-expiring-batch',
+      'toolu-measure-markdown',
+      'toolu-submit-action',
+    ]));
     expect(savedOperations).toHaveLength(1);
     expect(JSON.parse(savedOperations[0]!.payload)).toMatchObject({
       status: 'PROPOSED',
@@ -596,7 +677,7 @@ test('formal Product API recovers native evidence and persists synthetic NO_ACTI
     completedScenarios.close();
   }
   const ledger = JSON.parse(fs.readFileSync(path.join(root, 'data', 'db', 'retailops', 'retail-06', 'model-budgets', 'instance.json'), 'utf8')) as { calls: { state: string; usage?: { output: number } }[] };
-  expect(ledger.calls).toHaveLength(7);
+  expect(ledger.calls).toHaveLength(8);
   expect(ledger.calls.every((call) => call.state === 'confirmed')).toBe(true);
-  expect(ledger.calls.reduce((total, call) => total + (call.usage?.output ?? 0), 0)).toBe(840);
+  expect(ledger.calls.reduce((total, call) => total + (call.usage?.output ?? 0), 0)).toBe(960);
 }, 60_000);
