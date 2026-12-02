@@ -4,7 +4,7 @@
 - 分支：`feat/retail-06`
 - 基线：`4a09e84eee7a6e4145dd6b187b1f6de773f8ab98`
 - 起始 PR HEAD：`e2dfcfcc427447353658f7cb1eebbd38e6ececc5`
-- 当前节点：N1、N2 合成验收通过；R20 持久化证据与合成 Product Runtime 收口通过；N3 等待新的真实运行授权及输入预算补充；N4–N6 未完成
+- 当前节点：N1、N2 合成验收通过；R20 持久化证据与合成 Product Runtime 收口通过；N3 首次真实尝试因输入预算预约被拒，等待新增预算授权；N4–N6 未完成
 证据边界：本回执的运行验证全部使用合成 Provider；没有发送真实模型请求。
 
 ## 节点结论
@@ -14,7 +14,7 @@
 | N0 | PASS | 基线、输入、隔离模式、文件范围及测试范围按 R18 审查冻结。 |
 | N1 | PASS | Analysis Profile/Skill、Decision、NO_ACTION、可信 Tool Result 绑定及草案提交已实现并通过定向测试。 |
 | N2 | PASS（合成产品入口） | 正式 Product API 和 Node Durable 入口完成一条确定性工具—草案—最终回复链；不代表真实模型自主规划。 |
-| N3 | NOT_RUN | 临期与非临期真实模型动态工具路径尚未执行；等待独立真实调用预算批准。 |
+| N3 | PARTIAL | 临期真实任务已启动；4 次请求 confirmed。下一次模型请求因累计输入预算预约被拒，任务未完成；非临期场景未运行。 |
 | N4–N6 | NOT_RUN | 依赖真实业务情景和完整回归，未宣称完成。 |
 
 ## 本轮实现
@@ -120,7 +120,7 @@ R19 在既有 PR #105 上补齐下列工程约束，不创建新的 Runtime、Tr
 
 全量日志保存在本机 `/tmp/r20-baseline-full-test.log`、`/tmp/r20-feature-full-test.log`、`/tmp/r20-baseline-build-all.log`、`/tmp/r20-feature-build-all-recheck.log`；未将大型原始日志或环境生成的 PNG/ICNS/manifest 产物加入 PR。共同失败清单保留原始记录：套件加载失败为 cloud-goal-admission、routes-personal-goals、device-nodes、github-goals、routes-team-overview；进程/Handoff 超时为 coding-observability-product-http、mem0-coding-product-http、runner-openai-conversation-http（2 项）；跨进程锁为 browser-target-policy；IPC 观察为 mem0-coding-ipc-watch-product（2 项）；另有 pocket-features 与 RetailOps 日期窗口断言。`retailops-product-tools.test.ts` 仍是期望 `DATA_SOURCE_UNAVAILABLE`、实际收到日期窗口 `INVALID_ARGUMENTS`；该签名在固定基线与 PR 两边一致。
 
-### D. N3 预算可行性与当前状态
+### D. N3 预算可行性与当前状态（追加预算批准前快照）
 
 - 保留首次真实失败 Submission 和三笔 confirmed 请求；本轮未新增真实调用。账本仍为 3/12 次请求，费用 `UNKNOWN`。已确认用量为输入 2,721、缓存读取 4,352、输出 1,507 Token；本地预算将缓存读取计入输入累计，因此已消费输入 7,073，剩余请求 9 次、输入 12,927、输出 14,877，单次输出上限 2,048，自动重试 0。
 - 这三次请求分别预留输入估算 3,394、5,836、6,693（合计 15,923），最终确认用量低于预留。此前三次只完成商品/批次读取和失败的 Markdown 测算，尚未生成 Draft。完整临期 ACTION_PROPOSED 链至少还需提交草案及终态响应；另一个非临期任务还需独立完成工具选择、必要查询、草案/NO_ACTION 提交和终态响应。
@@ -138,3 +138,26 @@ R19 在既有 PR #105 上补齐下列工程约束，不创建新的 Runtime、Tr
 | N6 | NOT_READY | PR #105 仍为 Draft；须待真实 N3 完成或按主控审查接受的验收范围调整后再进入最终 Review。 |
 
 RETAIL-06 整体保持 `IN_PROGRESS`，Issue 不标 DONE，#28 不解锁。
+
+
+### E. 追加预算批准后的真实临期尝试（2026-12-02）
+
+- 用户批准将同一 retail-06 累计输入上限由 20,000 提高到 32,000；请求上限保持 12、累计输出 16,384、单次输出 2,048、自动重试 0。只修改 retail-06 上限；00B-02V 通用预算保持 20,000。durable-validation-budget.test.ts 精确验证 32,000 可预约、32,001 被拒绝，旧命名空间 20,001 仍被拒绝；该测试 16/16 通过。随后根 npm run build 退出码 0。
+- 复用原隔离服务和 retail-06 账本。服务第一次重启触发旧会话恢复提示后立即停止；没有新增 Provider 请求、预算预约或账本状态。保留系统恢复提示。第二次启动由既有恢复幂等逻辑跳过旧任务重放，健康检查 200。未清理旧会话或历史账本。
+- 在产品 UI 创建新的 Node Durable Session 4791a7de-2a40-4816-8eba-0df71ee0b3b8，Provider 固定为 DeepSeek deepseek-flash。新 Product Input 4bcf6f3f-047f-43ba-bfcf-7cc1832cfe58，Request b434f2e4-ed44-47cb-8545-6fd7356a8e93，原生 Conversation 1 / Submission 9。只提交一条临期分析任务；没有重放历史 Submission。
+- 该 Product Input 最终为 failed / MODEL_ADMISSION_FAILED。此前 4 次真实 Provider 请求均 confirmed；其后一次请求在预算预约阶段被拒绝，账本诊断为 budget_exceeded，没有 dispatch，未触发自动重试。Node Durable 的 Generation/Tool Task 均终态；零 Draft、零 Operation、零 Revision，无审批或价格执行副作用。实际工具名称/结构化结果未从本次失败终态证据中核验，因此不宣称成功测算、提交草案或完成业务分析。
+- 四笔新确认 usage（输入、缓存读取、输出）：393/1,024/171、1,887/1,536/485、2,391/3,840/194、243/6,272/1,047。加上历史三笔，账本共 7/12 次 confirmed；累计输入（含缓存读写）24,659/32,000，输出 3,404/16,384；剩余 5 次、输入 7,341、输出 12,980。无 reserved、dispatched 或 uncertain 项。账本金额字段为 0 不能证明供应商未计费，历史与本轮实际金额均保持 UNKNOWN。
+- 预算门禁拒绝了当前上下文的下一次预约；诊断仅保留 budget_exceeded，未保存被拒绝请求的精确 Token 估算值。非临期场景未启动。不得点选产品 UI 的“重试”，不得新建实例/账本规避门禁。
+- 续测预算申请建议：仍在同一实例、同一配置和账本上，将累计输入上限从 32,000 提高到 64,000（新增 32,000）；请求上限仍 12 次（当前仅剩 5 次）、输出上限仍 16,384（剩余 12,980）、单次 2,048、零自动重试。该建议按剩余 5 次且每次输出上限计，峰值时段按官方当前未缓存输入 $0.30/M、输出 $1.20/M 粗算，未来最多可使用的本地剩余额度对应约 $0.0241；费用并非 Provider 强制封顶，历史 UNKNOWN 不含在内，且官方价格可能调整。参考 DeepSeek 官方价格表：https://api-docs.deepseek.com/quick_start/pricing/。此申请未获新授权前不发起后续模型请求。
+
+### F. 最新节点矩阵
+
+| 节点 | 当前结论 | 本轮状态 |
+|---|---|---|
+| N1–N2 | PASS（工程/合成范围） | 既有实现与合成产品入口证据保留。 |
+| N3 | PARTIAL / 输入预算门禁 | 新临期任务 4 次真实请求 confirmed 后，下一次预约被 budget_exceeded 拒绝；无草案。非临期任务未运行。 |
+| N4 | PARTIAL | 业务草案生命周期已有合成证据；没有真实有效 ACTION_PROPOSED / NO_ACTION。 |
+| N5 | PARTIAL | 最新预算边界、分析 Runtime、提交草案定向测试通过；根全量测试与 build:all 的固定基线失败仍按 R20 对照记录。 |
+| N6 | NOT_READY | 真实双场景验收未完成，PR #105 保持 Draft / Review 前状态。 |
+
+RETAIL-06 继续 IN_PROGRESS，不标记 DONE，不解锁 #28。
