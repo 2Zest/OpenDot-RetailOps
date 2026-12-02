@@ -433,19 +433,22 @@ test('formal Product API recovers native evidence and persists synthetic NO_ACTI
       }, ordinal);
     } else if (ordinal === 7) {
       const batchRef = findAnalysisResultRefFor(body.messages, (row) =>
-        row.status === 'FOUND' && row.analysisResultBinding?.toolCallId === 'toolu-read-non-expiring-batch');
+        row.status === 'FOUND' && row.toolCallId === 'toolu-read-non-expiring-batch');
       const markdownRef = findAnalysisResultRefFor(body.messages, (row) =>
-        row.status === 'PROPOSAL' && row.analysisResultBinding?.toolCallId === 'toolu-measure-markdown' && Array.isArray(row.result?.candidates));
+        row.status === 'PROPOSAL' && row.toolCallId === 'toolu-measure-markdown'
+        && row.result?.status === 'CALCULATED' && Array.isArray(row.result?.candidates));
       const markdownResult = findAnalysisToolResult(body.messages, (row) =>
-        row.status === 'PROPOSAL' && row.analysisResultBinding?.toolCallId === 'toolu-measure-markdown');
+        row.status === 'PROPOSAL' && row.toolCallId === 'toolu-measure-markdown');
       if (!markdownResult
         || markdownResult.result?.status !== 'CALCULATED'
-        || markdownResult.result?.inputSnapshot?.batch?.id !== analysisScopeFixture.batchId
+        || markdownResult.result?.inputSnapshot?.batchId !== analysisScopeFixture.batchId
         || markdownResult.result?.inputSnapshot?.policy?.id !== analysisPolicyFixture.id
         || markdownResult.result?.inputSnapshot?.policy?.revision !== analysisPolicyFixture.revision
+        || markdownResult.analysisResultBinding !== undefined
+        || JSON.stringify(markdownResult).length >= 2_000
         || !markdownResult.result?.candidates?.some((candidate: Record<string, unknown>) =>
           candidate.inputOrdinal === 0 && candidate.status === 'CALCULATED' && candidate.hardRulesPassed === true))
-        providerFixtureErrors.push('Markdown product result did not bind the authorized non-legacy policy and a valid candidate ordinal');
+        providerFixtureErrors.push('Markdown model projection must be compact and retain the authorized policy plus a valid candidate ordinal');
       if (!batchRef || !markdownRef) {
         providerFixtureErrors.push(JSON.stringify({
           batchRef,

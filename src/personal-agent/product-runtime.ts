@@ -477,6 +477,125 @@ function retailOpsReadDb(): RetailOpsReadDatabase {
   }
 }
 
+const retailOpsAnalysisResultDetailsKind =
+  'opendot.retailops-analysis-tool-result.v1';
+
+function analysisRecord(
+  value: unknown,
+): Record<string, any> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, any>
+    : undefined;
+}
+
+/** Keep full authoritative tool results in the native Pi Durable details
+ * channel while sending a decision-sized projection to the model. Pi Durable
+ * persists details on ToolResultEntry but excludes them from model messages. */
+function modelVisibleAnalysisToolResult(
+  toolName: string,
+  visible: Record<string, unknown>,
+  binding: ReturnType<typeof analysisToolResultBindingSchema.parse>,
+): Record<string, unknown> {
+  if (toolName !== 'retailops_measure_markdown') {
+    const output = { ...visible };
+    delete output.analysisResultBinding;
+    output.toolName = binding.toolName;
+    output.toolCallId = binding.toolCallId;
+    return output;
+  }
+
+  const result = analysisRecord(visible.result);
+  if (!result) {
+    const output = { ...visible };
+    delete output.analysisResultBinding;
+    return output;
+  }
+  const snapshot = analysisRecord(result.inputSnapshot);
+  const policy = analysisRecord(snapshot?.policy);
+  const candidates = Array.isArray(result.candidates)
+    ? result.candidates.map((value) => {
+        const candidate = analysisRecord(value) ?? {};
+        const metrics = analysisRecord(candidate.metrics);
+        return {
+          inputOrdinal: candidate.inputOrdinal,
+          discountAmount: candidate.discountAmount,
+          proposedPrice: candidate.proposedPrice,
+          status: candidate.status,
+          hardRulesPassed: candidate.hardRulesPassed,
+          reasonCodes: candidate.reasonCodes,
+          metrics: metrics
+            ? {
+                simulatedSoldQty: metrics.simulatedSoldQty,
+                remainingAfterSalesQty: metrics.remainingAfterSalesQty,
+                reportedLossQty: metrics.reportedLossQty,
+                endingQty: metrics.endingQty,
+                contribution: metrics.contribution,
+                simulatedLossCostExposure: metrics.simulatedLossCostExposure,
+              }
+            : null,
+        };
+      })
+    : [];
+
+  return {
+    status: visible.status,
+    dataClassification: visible.dataClassification,
+    analysisResultRef: binding.resultRef,
+    analysisDataDigest: binding.resultDigest,
+    toolName: binding.toolName,
+    toolCallId: binding.toolCallId,
+    evidence: {
+      evidenceIds: binding.evidenceIds,
+      sourceKinds: binding.sourceKinds,
+      observedAt: binding.observedAt,
+      freshness: binding.freshness,
+    },
+    result: {
+      contractVersion: result.contractVersion,
+      formulaVersion: result.formulaVersion,
+      status: result.status,
+      businessApproval: result.businessApproval,
+      executionAuthority: result.executionAuthority,
+      reasonCodes: result.reasonCodes,
+      inputSnapshot: snapshot
+        ? {
+            batchId: snapshot.batchId,
+            asOf: snapshot.asOf,
+            openingQty: snapshot.openingQty,
+            basePrice: analysisRecord(snapshot.basePrice)?.value,
+            unitCost: analysisRecord(snapshot.unitCost)?.value,
+            policy: policy
+              ? { id: policy.id, revision: policy.revision }
+              : null,
+          }
+        : null,
+      candidates,
+      assumptions: result.assumptions,
+      claims: result.claims,
+    },
+  };
+}
+
+function persistedAnalysisToolPayload(
+  details: unknown,
+  outputText: string,
+): Record<string, unknown> {
+  let decoded: unknown;
+  const detailRecord = analysisRecord(details);
+  if (detailRecord?.kind === retailOpsAnalysisResultDetailsKind) {
+    decoded = detailRecord.payload;
+  } else {
+    try {
+      decoded = JSON.parse(outputText);
+    } catch {
+      throw new Error('RETAILOPS_ANALYSIS_NATIVE_RESULT_INVALID');
+    }
+  }
+  const payload = analysisRecord(decoded);
+  if (!payload) throw new Error('RETAILOPS_ANALYSIS_NATIVE_RESULT_INVALID');
+  return payload;
+}
+
 function activeRetailOpsAdmin(ownerId: string): boolean {
   return hasActiveRetailOpsAdminAuthority(getUserById(ownerId));
 }
@@ -2142,7 +2261,18 @@ export class ProductRuntimeService {
               analysisDataDigest: binding.resultDigest,
               analysisResultBinding: binding,
             };
-            return { output: [{ type: 'text' as const, text: JSON.stringify(visible) }] };
+            const modelOutput = modelVisibleAnalysisToolResult(
+              definition.name,
+              visible,
+              binding,
+            );
+            return {
+              output: [{ type: 'text' as const, text: JSON.stringify(modelOutput) }],
+              details: {
+                kind: retailOpsAnalysisResultDetailsKind,
+                payload: visible,
+              },
+            };
           },
         }),
       );
@@ -2223,15 +2353,10 @@ export class ProductRuntimeService {
           for (const persisted of persistedResults) {
             const parsedToolName = analysisToolNameSchema.safeParse(persisted.toolName);
             if (!parsedToolName.success) continue;
-            let payload: Record<string, unknown>;
-            try {
-              const decoded: unknown = JSON.parse(persisted.outputText);
-              if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded))
-                throw new Error('invalid result payload');
-              payload = decoded as Record<string, unknown>;
-            } catch {
-              throw new Error('RETAILOPS_ANALYSIS_NATIVE_RESULT_INVALID');
-            }
+            const payload = persistedAnalysisToolPayload(
+              persisted.details,
+              persisted.outputText,
+            );
             if (isStructuredRetailOpsReadFailure(payload)) continue;
             if (payload.status !== retailOpsReadSuccessStatusFor(parsedToolName.data))
               throw new Error('RETAILOPS_ANALYSIS_NATIVE_RESULT_STATUS_INVALID');

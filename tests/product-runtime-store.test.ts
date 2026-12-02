@@ -175,9 +175,11 @@ test('terminal provider failure is persisted with the input receipt', () => {
       followUpBehavior: 'queue',
       sender: 'alice',
       senderName: 'Alice',
+      origin: { messageId: 'message-provider-403' },
     },
     () => {},
   );
+  runtime.markProductInputSubmitted(input.id, 151);
   runtime.finishProductInput(input.id, false, () => {}, {
     kind: 'provider',
     status: 403,
@@ -196,6 +198,9 @@ test('terminal provider failure is persisted with the input receipt', () => {
     status: 403,
     retryable: false,
   });
+  expect(runtime.listTerminalProductInputMessageIds(id)).toEqual(
+    new Set([input.id, 'message-provider-403']),
+  );
 });
 
 test('shared answers project once and a persisted input cannot bind to a different checkpoint answer', () => {

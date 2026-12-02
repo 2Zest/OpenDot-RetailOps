@@ -116,6 +116,7 @@ export type ProductToolResultRecord = {
   readonly toolName: string;
   readonly arguments: unknown;
   readonly outputText: string;
+  readonly details?: unknown;
 };
 
 /**
@@ -713,6 +714,7 @@ export class PiDurableRuntimeAdapter {
         toolName: assistantCall.name,
         arguments: assistantCall.arguments,
         outputText: text.text,
+        details: message.details,
       });
     }
     const after = await this.productToolSource(id, taskId);

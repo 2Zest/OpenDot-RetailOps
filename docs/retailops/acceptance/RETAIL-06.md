@@ -4,7 +4,7 @@
 - 分支：`feat/retail-06`
 - 基线：`4a09e84eee7a6e4145dd6b187b1f6de773f8ab98`
 - 起始 PR HEAD：`e2dfcfcc427447353658f7cb1eebbd38e6ececc5`
-- 当前节点：N1、N2 合成验收通过；R20 持久化证据与合成 Product Runtime 收口通过；N3 保持 PARTIAL，64,000 输入上限已获批，但旧失败输入在启动恢复时被重新排队，服务已停止；本轮没有新增 Provider 请求；N4–N6 未完成
+- 当前节点：N1、N2 合成验收通过；R21 已补齐旧终态输入恢复门禁并验证上下文压缩；N3 仍为 PARTIAL，旧真实任务尚未重放，剩余 5 次请求不足以稳妥覆盖两个业务情景，等待一次性请求额度授权；N4–N6 未完成
 证据边界：本回执分别记录合成 Provider 工程验证与 N3 真实模型运行；真实运行及其 UNKNOWN 费用见 R20 和 G 节。本轮新增预算获批后没有发送 Provider 请求。
 
 ## 节点结论
@@ -161,6 +161,53 @@ RETAIL-06 整体保持 `IN_PROGRESS`，Issue 不标 DONE，#28 不解锁。
 | N6 | NOT_READY | 真实双场景验收未完成，PR #105 保持 Draft / Review 前状态。 |
 
 RETAIL-06 继续 IN_PROGRESS，不标记 DONE，不解锁 #28。
+
+
+
+### H. R21 终态恢复、上下文成本与预算评估（2026-12-03）
+
+#### P0-1 旧失败任务终态恢复
+
+- 对 Session `4791a7de-2a40-4816-8eba-0df71ee0b3b8` 只读核对：Product Input `4bcf6f3f-047f-43ba-bfcf-7cc1832cfe58` 为 `failed/MODEL_ADMISSION_FAILED`；原生 Submission 9 为 `unanswered/model_error`，关联 Generation/Tool Tasks 均已终态。旧消息仍落在未提交游标之后，因此单靠消息游标及 recovery notice 会再次入队。
+- 没有对隔离服务数据库做任何写入。实现改为在启动恢复判定时读取持久化 Product Input，将 `completed/failed` 的 receipt ID 与 `payload.origin.messageId` 作为终态消息排除；`admitted/submitted` 不排除，仍交由现有 Product Runtime 原生 reconciliation。该处理只避免再次入队，不删除或改写消息、失败记录、Submission 或预算账本。
+- 确定性产品入口测试使用合成 Anthropic Provider 返回非重试 401，产生 failed Durable Product Input；重启服务后 Provider 请求仍为 1 笔、Product Input 与 Submission 数量及 ID 不变。已有服务级测试继续验证合法未完成 Durable Submission 在 SIGKILL 后沿同一 Submission 恢复。定向回归覆盖 terminal-only 不重放、terminal+新消息仍恢复。
+
+#### P0-2 第二次真实任务的只读回读
+
+- Submission 9 的 4 次 confirmed 调用按原生 Pi Tool Call/Tool Result 记录核验：
+  1. 第一次模型响应自主调用 `retailops_get_product` 一次、`retailops_get_batch` 两次；三笔 Tool Result 成功。两次相同批次读取是重复上下文。
+  2. 第二次响应调用 `retailops_measure_markdown`；Tool Result 成功，返回 `PROPOSAL`，真实结果中存在合法 candidate `inputOrdinal=0`。宿主没有拒绝该候选。
+  3. 第三次响应调用 `retailops_submit_analysis_draft` 但传入空对象；工具因缺少 `disposition/rationale/uncertainties/resultRefs` 及 proposal 参数拒绝。
+  4. 第四次响应再次提交，但 disposition 使用 `PROPOSE_DRAFT_OPERATION`，工具只接受 `ACTION_PROPOSED` 或 `NO_ACTION`；proposal 同时包含 schema 不接受的额外字段。该调用也被拒绝。
+- 之后的 Generation Task 31 因预算门禁以 `MODEL_ADMISSION_FAILED` 终止，未产生第五次已 dispatch 请求。Submission 9 为 `unanswered`。没有成功提交草案，也没有审批或价格执行副作用。旧 R20 中“实际工具结果未核验”的结论由本节只读证据更新；不改变原失败状态。
+- 本轮无任何真实模型调用；7 笔历史 confirmed、UNKNOWN 费用与原始失败状态保持不变。
+
+#### P0-3 模型可见上下文压缩
+
+- 锁定 Pi Durable 0.84.2 的 ToolExecutionResult `details` 通道：原始完整 RetailOps Tool Result、完整分析绑定与 digest 作为 Native ToolResultEntry 的 details 持久化；模型消息只包含输出文本。当前 Submission 证据读取同时带回该 details，草案提交按 details 中的原始结果继续验证 Session/Submission/Task/Tool Call、参数摘要和结果 digest。旧会话没有标记 details 时仍读取原本完整的 outputText；遇到新格式 details 标记但 payload 无效则 fail-closed。
+- `retailops_measure_markdown` 的模型可见结果压缩为状态、SIMULATED 分类、resultRef/digest、Evidence 来源/时效、授权批次与政策身份、候选 ordinal/价格/折扣/硬规则结果及决策所需指标；原始完整计算快照、来源和绑定仍存于 Native details。合成 Product Runtime 已成功使用该原生 details 创建 ACTION_PROPOSED 草案，Operation 为 PROPOSED、Revision 为 DRAFTED，Evidence/Trace/Digest 检查继续通过；并非真实模型验收。
+- 原真实 Markdown 工具输出为 7,417 字符。合成回归断言模型可见 Markdown projection 小于 2,000 字符且不含完整授权绑定；两者是不同运行样本，故这里只报告上限与保留渠道，不把字符差直接换算成 Token 节省。
+- Profile 另明确草案工具合法 disposition 和 proposal 参数形状，避免已观察到的两次无效提交再次消耗模型轮次。模型仍自主选择工具，不固定真实工具调用序列。
+
+#### P0-4 请求预算评估与 N3 状态
+
+- 当前原账本仍为 7/12 次 confirmed（剩余 5），输入 24,659/64,000（剩余 39,341，包含缓存读取口径），输出 3,404/16,384（剩余 12,980），单次最多 2,048，零自动重试，费用 UNKNOWN。本轮无预算预约、真实请求或账本变更。
+- 四笔已确认真实请求分别计为：input/cache-read/output = 393/1,024/171、1,887/1,536/485、2,391/3,840/194、243/6,272/1,047；按本地累计口径共消耗 input 17,586、output 1,897。最后一笔输入与缓存上下文已显著增加。
+- 保守估算临期 ACTION_PROPOSED 需约 4 个模型请求（业务事实读取、Markdown 候选、草案提交、最终回复）；非临期 NO_ACTION 需约 3 个请求（必要事实读取、草案提交、最终回复）。实际请求轮数依模型自主规划而变。现余 5 次不足以稳妥保证两项闭环完成，因此不启动真实任务。
+- **一次性差额申请：** 在同一隔离实例、原 `retail-06` 账本及其余额度上，仅将请求上限由 12 提至 14（新增 2 次）；输入仍 64,000、累计输出仍 16,384、每次最多 2,048、零自动重试。费用仍可能 UNKNOWN，所有门禁 fail-closed；不更换 Session/实例/Provider，不重置账本。此申请等待用户授权，授权前不发真实模型请求。
+
+#### R21 验证结果
+
+| 命令 | 退出码 | 结果 |
+|---|---:|---|
+| `npm run build` | 0 | 根项目与 RetailOps 构建通过 |
+| `npm run typecheck` | 0 | 根与 personal-agent 类型检查通过 |
+| `npm test -- --run --reporter=dot tests/ipc-delivery-startup-recovery.test.ts tests/product-runtime-store.test.ts tests/product-runtime-http.test.ts tests/retailops-analysis-runtime.test.ts` | 0 | 4 个文件、18/18 测试通过；含 terminal failure 重启门禁、合法原生恢复及完整 RetailOps 合成业务链 |
+| `npm --prefix apps/retailops test -- --run --reporter=dot` | 0 | 23 个文件、218/218 测试通过 |
+| `npm run docs:check` | 0 | 303 个 Markdown 文件通过 |
+| `git diff --check` | 0 | 通过 |
+
+本轮没有重跑根全量测试或 `build:all`；R20 固定基线失败仍按历史记录保留。N3 继续 PARTIAL，N4–N6 未完成，Issue #27 保持 IN_PROGRESS；不标记 DONE、不解锁 #28。
 
 
 ### G. 64,000 输入预算批准与旧输入恢复阻塞（2026-12-03）

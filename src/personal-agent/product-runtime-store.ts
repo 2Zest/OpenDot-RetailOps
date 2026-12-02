@@ -700,6 +700,27 @@ export function listProductInputs(id: string): ProductInput[] {
     )
     .all(id) as ProductInput[];
 }
+
+/** Message identities whose Product Input has already reached a terminal
+ * outcome. Startup cursor replay must not enqueue these messages again; native
+ * submitted inputs remain eligible for the Durable reconciler. Both the
+ * receipt ID and the original chat message ID are included because older
+ * receipts may use either identity at the message boundary. */
+export function listTerminalProductInputMessageIds(id: string): Set<string> {
+  const messageIds = new Set<string>();
+  for (const input of listProductInputs(id)) {
+    if (input.state !== 'completed' && input.state !== 'failed') continue;
+    messageIds.add(input.id);
+    try {
+      const payload = JSON.parse(input.payload) as ProductInputPayload;
+      if (payload.origin?.messageId) messageIds.add(payload.origin.messageId);
+    } catch {
+      // The database CHECK enforces JSON. Keep the receipt ID as a safe match
+      // if a legacy/corrupt payload is encountered; never infer more IDs.
+    }
+  }
+  return messageIds;
+}
 export function markProductInputSubmitted(id: string, submissionId: number) {
   db().transaction(() => {
     const row = db()
