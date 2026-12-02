@@ -103,10 +103,14 @@ export function createRetailOpsValidationMarkdownSnapshot(input: {
     scenarioId,
     scenarioVersion,
   });
-  const policySource = source('POLICY_RULE', 'r11-simulated-policy', {
-    policyId,
-    policyRevision,
-  });
+  const policySource = source(
+    'POLICY_RULE',
+    'r19-simulated-policy',
+    {
+      policyId: input.policy.id,
+      policyRevision: input.policy.revision,
+    },
+  );
   const countSource = source('UNIT_COUNT', 'r11-simulated-demand', {
     unitCode,
     scenarioId,
