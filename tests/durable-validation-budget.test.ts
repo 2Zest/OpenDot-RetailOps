@@ -151,18 +151,18 @@ describe('Node Durable validation model budget ledger', () => {
     ).toBe(true);
   });
 
-  it('applies the approved 32,000 input cap only to retail-06', () => {
+  it('applies the approved 64,000 input cap only to retail-06', () => {
     const { storeDir } = makeStore();
     const retailAdmission = reserveDurableValidationModelRequest({
       storeDir, sessionId, configFingerprint, modelId: 'analysis-fixture-model',
-      request: { ...request(), contextBytes: 62_976, maxOutputTokens: 2048 },
+      request: { ...request(), contextBytes: 126_976, maxOutputTokens: 2048 },
       ledgerNamespace: 'retail-06',
     });
     expect(readDurableValidationBudget({ storeDir, configFingerprint, ledgerNamespace: 'retail-06' }).calls[0].estimatedInputTokens)
-      .toBe(32_000);
+      .toBe(64_000);
     expect(() => reserveDurableValidationModelRequest({
       storeDir, sessionId, configFingerprint, modelId: 'analysis-fixture-model',
-      request: { ...request(), contextBytes: 62_978, maxOutputTokens: 2048 },
+      request: { ...request(), contextBytes: 126_978, maxOutputTokens: 2048 },
       ledgerNamespace: 'retail-06',
     })).toThrow('DURABLE_VALIDATION_TOKEN_RESERVATION_REJECTED');
     expect(() => reserveDurableValidationModelRequest({

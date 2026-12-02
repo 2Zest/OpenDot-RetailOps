@@ -1,11 +1,11 @@
 # RETAIL-06 经营分析 Agent 节点验收回执
 
-- 日期：2026-12-02
+- 日期：2026-12-03
 - 分支：`feat/retail-06`
 - 基线：`4a09e84eee7a6e4145dd6b187b1f6de773f8ab98`
 - 起始 PR HEAD：`e2dfcfcc427447353658f7cb1eebbd38e6ececc5`
-- 当前节点：N1、N2 合成验收通过；R20 持久化证据与合成 Product Runtime 收口通过；N3 首次真实尝试因输入预算预约被拒，等待新增预算授权；N4–N6 未完成
-证据边界：本回执的运行验证全部使用合成 Provider；没有发送真实模型请求。
+- 当前节点：N1、N2 合成验收通过；R20 持久化证据与合成 Product Runtime 收口通过；N3 保持 PARTIAL，64,000 输入上限已获批，但旧失败输入在启动恢复时被重新排队，服务已停止；本轮没有新增 Provider 请求；N4–N6 未完成
+证据边界：本回执分别记录合成 Provider 工程验证与 N3 真实模型运行；真实运行及其 UNKNOWN 费用见 R20 和 G 节。本轮新增预算获批后没有发送 Provider 请求。
 
 ## 节点结论
 
@@ -161,3 +161,17 @@ RETAIL-06 整体保持 `IN_PROGRESS`，Issue 不标 DONE，#28 不解锁。
 | N6 | NOT_READY | 真实双场景验收未完成，PR #105 保持 Draft / Review 前状态。 |
 
 RETAIL-06 继续 IN_PROGRESS，不标记 DONE，不解锁 #28。
+
+
+### G. 64,000 输入预算批准与旧输入恢复阻塞（2026-12-03）
+
+- 用户批准在同一实例、同一 retail-06 账本上将累计输入上限从 32,000 提至 64,000（新增 32,000）；请求仍最多 12 次，当前余 5 次；累计输出仍 16,384、余 12,980；每次最多 2,048；自动重试 0。
+- 仅将 RETAILOPS_ANALYSIS_MAX_INPUT_TOKENS 调至 64,000；DURABLE_VALIDATION_MAX_INPUT_TOKENS 保持 20,000。tests/durable-validation-budget.test.ts 增加 64,000 正向与 64,001 负向边界，并继续验证旧 namespace 的 20,001 被拒绝。定向预算测试 16/16 通过，npm run build、npm run typecheck、npm run docs:check（303 个 Markdown 文件）与 git diff --check 均退出码 0。
+- 为加载新编译产物重启隔离实例时，recoverConversationAgents 将此前 failed 的 Session 4791a7de-2a40-4816-8eba-0df71ee0b3b8 中同一旧 Product Input 重新排队（日志 pendingCount=1）。本轮未发送新用户消息，也未重新提交旧 Submission。重启日志写入 system-recover 与随后 run-failure 消息；我在观察到重新排队后即停止 PID 370786 的隔离服务。
+- 停止后核验 retail-06 账本仍为 7 笔 confirmed、0 reserved、0 dispatched、0 uncertain；累计用量仍为输入 24,659、输出 3,404，没有新增 Provider 请求。旧 Product Input 保持 failed，没有新 Draft/Operation/Revision；相关历史与 UNKNOWN 费用均保留。
+- 现有启动恢复判断会比较最新 pending message 与 recovery notice。此次 run-failure 晚于 system-recover notice；再次启动是否会重新排队尚未安全验证。因此当前不重启服务、不发送新的真实任务、不删除或改写旧输入/消息/账本，也不通过直接编辑数据库、竞速 stop 请求或 NODE_ENV=test 绕过。
+- 需要先确认一种不会重放旧 Submission、不会删除历史且能安全终结该 pending conversation input 的既有产品操作。此运行路径已构成 N3 阻塞；非临期场景未运行，Issue 仍 IN_PROGRESS，不解锁 #28。
+
+### G.1 最新预算状态
+
+64,000 上限下，同一账本剩余请求 5 次、输入额度 39,341、输出额度 12,980。仍以原 12 次请求、16,384 输出、单次 2,048 和零重试为界；新增额度尚未用于任何 Provider 请求。已确认费用与历史 UNKNOWN 不变。完整真实验收继续 PARTIAL。
