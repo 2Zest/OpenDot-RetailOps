@@ -5,6 +5,7 @@ import { operationSchema } from '../inventory/operation.js';
 import { productSchema } from '../product/product.js';
 import { contractVersionSchema, opaqueReferenceSchema, quantitySchema } from '../shared/primitives.js';
 import { draftStatusSchema } from './draft.js';
+import { analysisDecisionSchema } from './analysis-decision.js';
 
 export const DRAFT_REVISION_CANONICALIZATION_VERSION = 'retail-draft-canonical-json-v1' as const;
 
@@ -98,7 +99,8 @@ export const draftRevisionContentSchema = z.object({
   inputSnapshot: draftRevisionInputSnapshotSchema,
   products: z.array(productSchema).min(1),
   batches: z.array(batchSchema).min(1),
-  operations: z.array(draftRevisionOperationSchema).min(1),
+  operations: z.array(draftRevisionOperationSchema),
+  analysisDecision: analysisDecisionSchema.optional(),
   evidenceDigests: z.array(draftRevisionEvidenceDigestSchema).min(1),
   policy: z.object({
     contractVersion: contractVersionSchema,
@@ -108,6 +110,7 @@ export const draftRevisionContentSchema = z.object({
   }).strict(),
 }).strict().superRefine((content, context) => {
   const snapshot = content.inputSnapshot;
+  const analysis = content.analysisDecision;
   const sameOrderedReferences = (actual: readonly string[], expected: readonly string[]) =>
     actual.length === expected.length && actual.every((value, index) => value === expected[index]);
   const addMismatch = (path: (string | number)[], label: string) => context.addIssue({
@@ -115,6 +118,23 @@ export const draftRevisionContentSchema = z.object({
     path,
     message: label + ' must match the input snapshot',
   });
+  if (analysis === undefined && content.operations.length === 0) {
+    addMismatch(['operations'], 'Only an explicit NO_ACTION analysis may omit Operations');
+  }
+  if (analysis?.disposition === 'NO_ACTION' && content.operations.length !== 0) {
+    addMismatch(['operations'], 'NO_ACTION must not contain Operations');
+  }
+  if (analysis?.disposition === 'ACTION_PROPOSED'
+    && (content.operations.length === 0 || content.operations.length !== analysis.operationBindings.length
+      || content.operations.some((operation) => !analysis.operationBindings.some((binding) => binding.operationId === operation.operationId)))) {
+    addMismatch(['operations'], 'Action Operations must match trusted calculation bindings');
+  }
+  const snapshotEvidence = new Set(snapshot.evidenceIds);
+  for (const [index, binding] of (analysis?.evidenceBindings ?? []).entries()) {
+    if (binding.evidenceIds.some((id) => !snapshotEvidence.has(id))) {
+      addMismatch(['analysisDecision', 'evidenceBindings', index, 'evidenceIds'], 'Analysis Evidence must be in the input snapshot');
+    }
+  }
 
   if (!sameOrderedReferences(content.products.map((product) => product.id), snapshot.productIds)) {
     addMismatch(['products'], 'Product references');
@@ -152,13 +172,16 @@ export const draftRevisionContentSchema = z.object({
       if (!evidenceIds.has(evidenceId)) addMismatch(['operations', operation.operationId, 'evidenceIds'], 'Operation Evidence references');
     }
   }
-  for (const evidenceId of content.policy.evidenceIds) {
-    if (!evidenceIds.has(evidenceId)) addMismatch(['policy', 'evidenceIds'], 'Policy Evidence references');
+  if (analysis?.disposition !== 'NO_ACTION') {
+    for (const evidenceId of content.policy.evidenceIds) {
+      if (!evidenceIds.has(evidenceId)) addMismatch(['policy', 'evidenceIds'], 'Policy Evidence references');
+    }
   }
 });
 
 export const draftRevisionTraceSchema = z.object({
   taskId: opaqueReferenceSchema,
+  sessionId: opaqueReferenceSchema.optional(),
   agentRunId: opaqueReferenceSchema.optional(),
   toolCallIds: z.array(opaqueReferenceSchema),
 }).strict();
@@ -192,6 +215,21 @@ export const draftRevisionSchema = draftRevisionBaseSchema.superRefine((revision
   for (let index = 0; index < revision.content.operations.length; index += 1) {
     if (revision.content.operations[index]?.draftId !== revision.draftId) {
       addMismatch(['content', 'operations', index, 'draftId'], 'Operation Draft reference must match the revision');
+    }
+  }
+  const analysis = revision.content.analysisDecision;
+  if (analysis) {
+    const traceCalls = new Set(revision.trace.toolCallIds);
+    if (revision.trace.sessionId !== analysis.evidenceBindings[0]?.sessionId
+      || analysis.evidenceBindings.some((binding) => binding.sessionId !== revision.trace.sessionId
+        || binding.taskId !== revision.trace.taskId || !traceCalls.has(binding.toolCallId))) {
+      addMismatch(['content', 'analysisDecision', 'evidenceBindings'], 'Analysis provenance must match the native Session, Task and Tool trace');
+    }
+    const operationIds = revision.content.operations.map((operation) => operation.operationId);
+    if (analysis.disposition === 'ACTION_PROPOSED'
+      && (operationIds.length !== analysis.operationBindings.length
+        || operationIds.some((id) => !analysis.operationBindings.some((binding) => binding.operationId === id)))) {
+      addMismatch(['content', 'analysisDecision', 'operationBindings'], 'Operation provenance must match every frozen Operation');
     }
   }
   for (let index = 0; index < revision.content.products.length; index += 1) {

@@ -1,7 +1,7 @@
 # RETAIL-06 N0 执行计划（R17）
 
 日期：2026-12-02
-状态：N0 完成；细化范围待主控核验
+状态：N0 PASS；N1/N2 已通过合成验证；N3 等待真实模型预算授权
 Issue：[#27 RETAIL-06 经营分析 Agent](https://github.com/2Zest/OpenDot-RetailOps/issues/27)
 执行分支：`feat/retail-06`
 目标分支：`develop/retailops`
@@ -124,13 +124,15 @@ git diff --check
 
 **尚待用户批准：**上述 #27 单独模型预算。批准前只进行合成 Provider/本地 deterministic 测试，不产生真实模型请求。真实验收路径在合成阶段通过后再次核验隔离配置与账本。
 
-## 8. 当前 N0 结论与待审查点
+## 8. R18 审查决定与 N1/N2 回执
 
-N0 基线、依赖、环境和实现路径已冻结。继续 N1 前，请主控审查：
+主控已批准 N0 的窄范围修改并授权立即进入 N1/N2：
 
-1. 是否接受为非临期“不调价/继续观察”增加向后兼容、摘要绑定的 analysis-only/NO_ACTION Draft 表达；不新增表或 migration。
-2. 是否接受只在显式能力授权下新增一个受控草案提交工具，复用现有 Product Runtime。
-3. 是否批准共享宿主路径 product-runtime.ts、product-model.ts、durable-validation-policy.ts、durable-validation-budget.ts 的窄改动；它们仅实现显式关闭的分析模式、2,048 单次输出上限及独立账本。
-4. 真实模型独立预算按本节保留为待用户批准；本次 N0 不发真实请求。
+- 接受向后兼容、纳入现有 canonical digest 的 Draft/Revision `NO_ACTION` 语义；NO_ACTION 只允许空 Operations，且不可进入审批或执行生命周期。
+- 接受一个受控草案提交 Tool，复用 Product Runtime；以当前授权任务真实 Tool Result、Session/Submission、Evidence ID 与数据摘要为依据，不以数据库中存在某 Evidence ID 作为唯一信任条件。
+- 接受 N0 冻结清单及 `retail-06` 独立预算 namespace；无新增数据库表、依赖或 Harness。
+- 本轮实现的提交事务执行前及事务内再次授权，幂等键重放安全、同键异参拒绝，持久化失败不回报成功。
+- N1/N2 节点回执：`docs/retailops/acceptance/RETAIL-06.md`。合成产品入口链通过；不作为真实模型自主规划证据。
+- 预算核验：4,096 累计输出可通过 8 轮各 200 输出 Token 的合成账本演练，但无法保证每轮都使用 2,048 输出上限。建议将独立 retail-06 累计输出上限调整至 16,384，以覆盖 8 轮最坏预留；本分支仍保留 4,096，待用户单独批准后才调整或发起真实模型调用。
 
-N0 自检：`git diff --check`、`npm run docs:check`。通过后提交计划 Review；主控确认此范围后进入 N1。
+当前节点：N0 PASS、N1 PASS、N2 PASS（合成产品入口）、N3 NOT_RUN、N4–N6 NOT_RUN。实现和验证以 acceptance 回执为准；N3 真实模型动态工具路径仍是必需验收，不因 N1/N2 通过而推定完成。

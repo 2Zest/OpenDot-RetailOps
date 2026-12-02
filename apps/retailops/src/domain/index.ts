@@ -1,3 +1,5 @@
+export { analysisDecisionSchema, analysisOperationBindingSchema, analysisScopeBindingSchema, analysisToolNameSchema, analysisToolResultBindingSchema } from './decision/analysis-decision.js';
+export type { AnalysisDecision, AnalysisOperationBinding, AnalysisScopeBinding, AnalysisToolResultBinding } from './decision/analysis-decision.js';
 export { batchSchema } from './inventory/batch.js';
 export type { Batch } from './inventory/batch.js';
 export { stockBalanceSchema } from './inventory/stock-balance.js';

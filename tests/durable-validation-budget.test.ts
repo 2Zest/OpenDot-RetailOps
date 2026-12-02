@@ -151,6 +151,74 @@ describe('Node Durable validation model budget ledger', () => {
     ).toBe(true);
   });
 
+  it('adds an independent retail-06 ledger with the approved per-request limit and retains confirmed usage', () => {
+    const { storeDir } = makeStore();
+    const retailRequest = { ...request(), maxOutputTokens: 2048 };
+    const makeRetailReservation = (contextBytes = 100) => reserveDurableValidationModelRequest({
+      storeDir,
+      sessionId,
+      configFingerprint,
+      modelId: 'analysis-fixture-model',
+      request: { ...retailRequest, contextBytes },
+      ledgerNamespace: 'retail-06',
+    });
+
+    const first = makeRetailReservation();
+    first.dispatch();
+    first.settle({ kind: 'done', usage: usage(200, 2048) });
+    const second = makeRetailReservation();
+    second.dispatch();
+    second.settle({ kind: 'done', usage: usage(200, 2048) });
+
+    expect(readDurableValidationBudget({ storeDir, configFingerprint, ledgerNamespace: 'retail-06' }).calls)
+      .toMatchObject([
+        { state: 'confirmed', reservedOutputTokens: 2048, usage: { output: 2048 } },
+        { state: 'confirmed', reservedOutputTokens: 2048, usage: { output: 2048 } },
+      ]);
+    expect(() => makeRetailReservation()).toThrow('DURABLE_VALIDATION_TOKEN_BUDGET_EXHAUSTED');
+    expect(readDurableValidationBudget({ storeDir, configFingerprint, ledgerNamespace: 'retail-06' }).diagnostics)
+      .toMatchObject([{ code: 'budget_exceeded' }]);
+    expect(readDurableValidationBudget({ storeDir, configFingerprint }).calls).toEqual([]);
+    expect(fs.existsSync(path.join(storeDir, 'retailops', 'retail-06', 'model-budgets', 'instance.json'))).toBe(true);
+  });
+
+  it('rejects retail-06 per-call output above 2048 while preserving legacy namespace caps', () => {
+    const { storeDir } = makeStore();
+    expect(() => reserveDurableValidationModelRequest({
+      storeDir, sessionId, configFingerprint, modelId: 'analysis-fixture-model',
+      request: { ...request(), maxOutputTokens: 2049 }, ledgerNamespace: 'retail-06',
+    })).toThrow('DURABLE_VALIDATION_TOKEN_RESERVATION_REJECTED');
+    expect(() => reserveDurableValidationModelRequest({
+      storeDir, sessionId, configFingerprint, modelId: 'legacy-fixture-model',
+      request: { ...request(), maxOutputTokens: 257 }, ledgerNamespace: 'retail-04',
+    })).toThrow('DURABLE_VALIDATION_TOKEN_RESERVATION_REJECTED');
+  });
+
+  it('supports two synthetic three-to-five-round scenario chains inside the current cumulative output limit', () => {
+    const { storeDir } = makeStore();
+    let totalOutput = 0;
+    for (const scenario of ['non-expiry', 'near-expiry']) {
+      const rounds = scenario === 'non-expiry' ? 3 : 5;
+      for (let index = 0; index < rounds; index++) {
+        const admission = reserveDurableValidationModelRequest({
+          storeDir,
+          sessionId,
+          configFingerprint,
+          modelId: 'analysis-synthetic-' + scenario,
+          request: { contextWindow: 128000, maxOutputTokens: 2048, contextBytes: 400 },
+          ledgerNamespace: 'retail-06',
+        });
+        admission.dispatch();
+        admission.settle({ kind: 'done', usage: usage(300, 200) });
+        totalOutput += 200;
+      }
+    }
+    const ledger = readDurableValidationBudget({ storeDir, configFingerprint, ledgerNamespace: 'retail-06' });
+    expect(ledger.calls).toHaveLength(8);
+    expect(ledger.calls.every((call) => call.state === 'confirmed')).toBe(true);
+    expect(totalOutput).toBe(1600);
+  });
+
   it('retains a pre-dispatch reservation after process loss and refuses replay', () => {
     const { storeDir } = makeStore();
     const admission = reserve(storeDir);

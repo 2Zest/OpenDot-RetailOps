@@ -6,6 +6,10 @@ import {
   DURABLE_VALIDATION_MAX_OUTPUT_PER_REQUEST,
   DURABLE_VALIDATION_MAX_OUTPUT_TOKENS,
   DURABLE_VALIDATION_MAX_REQUESTS,
+  RETAILOPS_ANALYSIS_MAX_INPUT_TOKENS,
+  RETAILOPS_ANALYSIS_MAX_OUTPUT_PER_REQUEST,
+  RETAILOPS_ANALYSIS_MAX_OUTPUT_TOKENS,
+  RETAILOPS_ANALYSIS_MAX_REQUESTS,
 } from './durable-validation-policy.js';
 import type {
   ModelRequestAdmission,
@@ -15,7 +19,13 @@ import type {
 } from './metered-model-api.js';
 
 type CallState = 'reserved' | 'dispatched' | 'confirmed' | 'uncertain';
-export type DurableValidationBudgetNamespace = '00b-02v' | 'retail-04';
+export type DurableValidationBudgetNamespace = '00b-02v' | 'retail-04' | 'retail-06';
+type BudgetLimits = { readonly requests: number; readonly input: number; readonly output: number; readonly outputPerRequest: number };
+function budgetLimits(namespace: DurableValidationBudgetNamespace): BudgetLimits {
+  return namespace === 'retail-06'
+    ? { requests: RETAILOPS_ANALYSIS_MAX_REQUESTS, input: RETAILOPS_ANALYSIS_MAX_INPUT_TOKENS, output: RETAILOPS_ANALYSIS_MAX_OUTPUT_TOKENS, outputPerRequest: RETAILOPS_ANALYSIS_MAX_OUTPUT_PER_REQUEST }
+    : { requests: DURABLE_VALIDATION_MAX_REQUESTS, input: DURABLE_VALIDATION_MAX_INPUT_TOKENS, output: DURABLE_VALIDATION_MAX_OUTPUT_TOKENS, outputPerRequest: DURABLE_VALIDATION_MAX_OUTPUT_PER_REQUEST };
+}
 type Usage = {
   input: number;
   output: number;
@@ -68,6 +78,7 @@ const MAX_DIAGNOSTICS = 128;
 const BUDGET_NAMESPACES: readonly DurableValidationBudgetNamespace[] = [
   '00b-02v',
   'retail-04',
+  'retail-06',
 ];
 
 class BudgetDiagnosticError extends Error {
@@ -155,7 +166,8 @@ function validUsage(value: unknown): value is Usage {
   );
 }
 
-function readLedger(file: string, configFingerprint: string): Ledger {
+function readLedger(file: string, configFingerprint: string, namespace: DurableValidationBudgetNamespace): Ledger {
+  const limits = budgetLimits(namespace);
   if (!fs.existsSync(file)) return emptyLedger(configFingerprint);
   const stat = fs.lstatSync(file);
   if (!stat.isFile() || stat.isSymbolicLink() || (stat.mode & 0o077) !== 0)
@@ -186,7 +198,7 @@ function readLedger(file: string, configFingerprint: string): Ledger {
     value.scope !== 'instance' ||
     value.configFingerprint !== configFingerprint ||
     !Array.isArray(value.calls) ||
-    value.calls.length > DURABLE_VALIDATION_MAX_REQUESTS
+    value.calls.length > limits.requests
   )
     throw diagnosticError(
       'Durable validation budget ledger identity rejected',
@@ -298,7 +310,7 @@ function withLedger<T>(
   try {
     let ledger: Ledger;
     try {
-      ledger = readLedger(paths.file, configFingerprint);
+      ledger = readLedger(paths.file, configFingerprint, namespace);
     } catch (error) {
       if (error instanceof BudgetDiagnosticError) throw error;
       throw diagnosticError(
@@ -370,15 +382,16 @@ export function reserveDurableValidationModelRequest(input: {
     throw new Error('Durable validation model identity rejected');
   if (!SESSION_ID.test(input.sessionId))
     throw new Error('Durable validation Session identity rejected');
+  const limits = budgetLimits(ledgerNamespace);
   const estimatedInputTokens = Math.ceil(input.request.contextBytes / 2) + 512;
   const reservedOutputTokens = input.request.maxOutputTokens;
   if (
     !Number.isSafeInteger(estimatedInputTokens) ||
     estimatedInputTokens < 0 ||
-    estimatedInputTokens > DURABLE_VALIDATION_MAX_INPUT_TOKENS ||
+    estimatedInputTokens > limits.input ||
     !Number.isSafeInteger(reservedOutputTokens) ||
     reservedOutputTokens < 1 ||
-    reservedOutputTokens > DURABLE_VALIDATION_MAX_OUTPUT_PER_REQUEST
+    reservedOutputTokens > limits.outputPerRequest
   )
     throw diagnosticError(
       'DURABLE_VALIDATION_TOKEN_RESERVATION_REJECTED',
@@ -399,12 +412,12 @@ export function reserveDurableValidationModelRequest(input: {
       );
     const totals = confirmedTotals(ledger.calls);
     const rejected =
-      ledger.calls.length >= DURABLE_VALIDATION_MAX_REQUESTS
+      ledger.calls.length >= limits.requests
         ? 'DURABLE_VALIDATION_REQUEST_BUDGET_EXHAUSTED'
         : totals.input + estimatedInputTokens >
-              DURABLE_VALIDATION_MAX_INPUT_TOKENS ||
+              limits.input ||
             totals.output + reservedOutputTokens >
-              DURABLE_VALIDATION_MAX_OUTPUT_TOKENS
+              limits.output
           ? 'DURABLE_VALIDATION_TOKEN_BUDGET_EXHAUSTED'
           : undefined;
     if (rejected) {
@@ -476,8 +489,8 @@ export function reserveDurableValidationModelRequest(input: {
             ? usage.input + usage.cacheRead + usage.cacheWrite >
               call.estimatedInputTokens
             : false) ||
-          totals.input > DURABLE_VALIDATION_MAX_INPUT_TOKENS ||
-          totals.output > DURABLE_VALIDATION_MAX_OUTPUT_TOKENS;
+          totals.input > limits.input ||
+          totals.output > limits.output;
         if (exceeded) codes.add('budget_exceeded');
         const uncertain =
           result.kind !== 'done' ||
@@ -519,10 +532,11 @@ export function readDurableValidationBudget(input: {
   configFingerprint: string;
   ledgerNamespace?: DurableValidationBudgetNamespace;
 }) {
+  const namespace = input.ledgerNamespace ?? '00b-02v';
   return withLedger(
     input.storeDir,
     input.configFingerprint,
     (ledger) => structuredClone(ledger),
-    input.ledgerNamespace,
+    namespace,
   );
 }

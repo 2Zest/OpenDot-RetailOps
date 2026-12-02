@@ -16,7 +16,9 @@ import {
   assertDurableValidationProvider,
   durableValidationConfig,
   DURABLE_VALIDATION_MAX_OUTPUT_PER_REQUEST,
+  RETAILOPS_ANALYSIS_MAX_OUTPUT_PER_REQUEST,
 } from './durable-validation-policy.js';
+import { retailOpsAnalysisConfig } from './retailops-analysis-policy.js';
 import {
   getAgentProfileForWorkspace,
   getAgent,
@@ -119,13 +121,14 @@ export function productModelConfiguration(
   const validationConfig = durableValidationConfig(DATA_DIR);
   const retailOpsValidationMode =
     process.env.MINICLAW_RETAILOPS_VALIDATION_MODE;
+  const retailOpsAnalysis = retailOpsAnalysisConfig();
   if (
     retailOpsValidationMode !== undefined &&
     retailOpsValidationMode !== 'false' &&
     retailOpsValidationMode !== 'true'
   )
     throw new Error('RetailOps validation mode configuration rejected');
-  if (validationConfig && retailOpsValidationMode === 'true')
+  if (validationConfig && retailOpsValidationMode === 'true' || validationConfig && retailOpsAnalysis || retailOpsValidationMode === 'true' && retailOpsAnalysis)
     throw new Error('Durable validation modes are mutually exclusive');
   if (validationConfig)
     assertDurableValidationProvider({
@@ -134,8 +137,13 @@ export function productModelConfiguration(
       modelId,
       nodeEnv: process.env.NODE_ENV,
     });
-  const maxOutputTokens =
-    validationConfig || retailOpsValidationMode === 'true'
+  if (retailOpsAnalysis && (retailOpsAnalysis.providerId !== id
+    || retailOpsAnalysis.modelId !== modelId || retailOpsAnalysis.api !== api
+    || retailOpsAnalysis.baseUrl !== baseUrl))
+    throw new Error('RetailOps analysis Provider pin mismatch');
+  const maxOutputTokens = retailOpsAnalysis
+    ? RETAILOPS_ANALYSIS_MAX_OUTPUT_PER_REQUEST
+    : validationConfig || retailOpsValidationMode === 'true'
       ? DURABLE_VALIDATION_MAX_OUTPUT_PER_REQUEST
       : configuredMaxOutputTokens;
   const fingerprint = createHash('sha256')
@@ -149,6 +157,9 @@ export function productModelConfiguration(
         ...(visionInput ? { visionInput } : {}),
         ...(validationConfig
           ? { durableValidationMode: validationConfig.mode }
+          : {}),
+        ...(retailOpsAnalysis
+          ? { retailOpsAnalysis: retailOpsAnalysis.fingerprint }
           : {}),
         ...(retailOpsValidationMode === 'true'
           ? {
@@ -193,13 +204,14 @@ export function selectNewProductRuntime(
   const validationConfig = durableValidationConfig(DATA_DIR);
   const retailOpsValidationMode =
     process.env.MINICLAW_RETAILOPS_VALIDATION_MODE;
+  const retailOpsAnalysis = retailOpsAnalysisConfig();
   if (
     retailOpsValidationMode !== undefined &&
     retailOpsValidationMode !== 'false' &&
     retailOpsValidationMode !== 'true'
   )
     throw new Error('RetailOps validation mode configuration rejected');
-  if (validationConfig && retailOpsValidationMode === 'true')
+  if (validationConfig && retailOpsValidationMode === 'true' || validationConfig && retailOpsAnalysis || retailOpsValidationMode === 'true' && retailOpsAnalysis)
     throw new Error('Durable validation modes are mutually exclusive');
   if (
     validationConfig &&
@@ -209,6 +221,8 @@ export function selectNewProductRuntime(
     throw new Error('Durable validation requires the Node Durable runtime');
   if (retailOpsValidationMode === 'true' && requested !== 'node-durable')
     throw new Error('RetailOps validation requires explicit Node Durable');
+  if (retailOpsAnalysis && requested !== 'node-durable')
+    throw new Error('RetailOps analysis requires explicit Node Durable');
   if (requested === 'local-pi') return { kind: 'pi-coding-agent' };
   if (requested === 'cloudflare-durable') {
     if (process.env.MINICLAW_CLOUD_RUNTIME !== 'true')

@@ -1,3 +1,10 @@
+export { ANALYSIS_AGENT_PROFILE } from './application/agents/analysis-agent-profile.js';
+export { analysisDecisionSchema, analysisOperationBindingSchema, analysisScopeBindingSchema, analysisToolNameSchema, analysisToolResultBindingSchema } from './domain/decision/analysis-decision.js';
+export type { AnalysisDecision, AnalysisOperationBinding, AnalysisScopeBinding, AnalysisToolResultBinding } from './domain/decision/analysis-decision.js';
+export { DraftRevisionApplicationService, DraftRevisionServiceError } from './application/use-cases/freeze-draft-revision.js';
+export { SqliteDraftRevisionRepository } from './adapters/persistence/sqlite/draft-revision-repository.js';
+export { markdownCalculationResultSchema } from './domain/decision/markdown-calculation.js';
+export type { DraftRevisionRepository, DraftRevisionSources } from './application/ports/draft-revision-repository.js';
 export { createRetailOpsValidationMarkdownSnapshot } from './agent-tools/retailops-validation-markdown-fixture.js';
 export {
   createRetailOpsReadTools,
@@ -24,3 +31,7 @@ export { SqlitePublicHistoryRepository } from './adapters/persistence/sqlite/pub
 export type { RetailRepositoryPorts } from './application/ports/retail-repositories.js';
 export type { PublicHistoryRepository } from './application/ports/public-history-repository.js';
 export type { Product, Batch, Evidence, Policy } from './domain/index.js';
+
+export { digestAnalysisData, submitAnalysisDraft, submitAnalysisDraftCommandSchema, SubmitAnalysisDraftError } from './application/use-cases/submit-analysis-draft.js';
+export type { SubmitAnalysisDraftCommand, SubmitAnalysisDraftDependencies, SubmitAnalysisDraftResult, TrustedAnalysisToolResult } from './application/use-cases/submit-analysis-draft.js';
+export { RETAILOPS_SUBMIT_ANALYSIS_DRAFT_TOOL, createRetailOpsSubmitAnalysisDraftTool } from './agent-tools/retailops-submit-analysis-draft.js';

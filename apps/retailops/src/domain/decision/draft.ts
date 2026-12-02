@@ -9,6 +9,7 @@ import {
   precheckOutcomeSchema,
   reconciliationOutcomeSchema,
 } from '../shared/primitives.js';
+import { analysisDecisionSchema } from './analysis-decision.js';
 
 export const draftStatusSchema = z.enum([
   'DRAFTED',
@@ -53,9 +54,34 @@ export const draftSchema = z
         policyRevision: opaqueReferenceSchema,
       })
       .strict(),
-    operationIds: referenceList,
+    operationIds: z.array(opaqueReferenceSchema).refine(
+      (references) => new Set(references).size === references.length,
+      'References must be unique',
+    ),
+    analysisDecision: analysisDecisionSchema.optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((draft, context) => {
+    if (draft.analysisDecision === undefined && draft.operationIds.length === 0) {
+      context.addIssue({ code: 'custom', path: ['operationIds'], message: 'Only an explicit analysis decision may omit Operations' });
+    }
+    if (draft.analysisDecision?.disposition === 'NO_ACTION' && draft.operationIds.length !== 0) {
+      context.addIssue({ code: 'custom', path: ['operationIds'], message: 'NO_ACTION must not contain Operations' });
+    }
+    if (draft.analysisDecision?.disposition === 'ACTION_PROPOSED'
+      && (draft.operationIds.length === 0 || draft.operationIds.length !== draft.analysisDecision.operationBindings.length
+        || draft.operationIds.some((id) => !draft.analysisDecision?.operationBindings.some((binding) => binding.operationId === id)))) {
+      context.addIssue({ code: 'custom', path: ['operationIds'], message: 'Action Operations must match trusted calculation bindings' });
+    }
+    if (draft.analysisDecision) {
+      const evidenceIds = new Set(draft.inputSnapshot.evidenceIds);
+      for (const [index, binding] of draft.analysisDecision.evidenceBindings.entries()) {
+        if (binding.evidenceIds.some((id) => !evidenceIds.has(id))) {
+          context.addIssue({ code: 'custom', path: ['analysisDecision', 'evidenceBindings', index, 'evidenceIds'], message: 'Bound Evidence must be in the Draft snapshot' });
+        }
+      }
+    }
+  });
 
 export type Draft = z.infer<typeof draftSchema>;
 
