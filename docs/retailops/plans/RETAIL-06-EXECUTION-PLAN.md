@@ -1,7 +1,7 @@
 # RETAIL-06 N0 执行计划（R17）
 
 日期：2026-12-02
-状态：N0 PASS；N1/N2 已通过合成验证；N3 等待真实模型预算授权
+状态：N0–N2 PASS；N3 PARTIAL（真实双场景已保存草案，但工具路径相同，验收调整待用户批准）；N4 PASS（限制已记录）；N5 PARTIAL；N6 IN_PROGRESS
 Issue：[#27 RETAIL-06 经营分析 Agent](https://github.com/2Zest/OpenDot-RetailOps/issues/27)
 执行分支：`feat/retail-06`
 目标分支：`develop/retailops`
@@ -135,4 +135,23 @@ git diff --check
 - N1/N2 节点回执：`docs/retailops/acceptance/RETAIL-06.md`。合成产品入口链通过；不作为真实模型自主规划证据。
 - R19 批准累计输出上限为 16,384；保持 12 次请求、20,000 输入估算、单次输出 2,048 和零自动重试。retail-06 预算账本按隔离实例单例持久化；场景 scope 变化不参与预算指纹，固定 Provider/模型/接口身份仍参与指纹。合成测试验证两个场景顺序共用同一账本，并验证单 scope 与双 scope 配置得到同一预算指纹。真实请求仍待用户单独授权。
 
-当前节点：N0 PASS、N1 PASS、N2 PASS（合成产品入口）、N3 NOT_RUN、N4–N6 NOT_RUN。实现和验证以 acceptance 回执为准；N3 真实模型动态工具路径仍是必需验收，不因 N1/N2 通过而推定完成。
+当前节点（R25）：N0 PASS、N1 PASS、N2 PASS、N3 PARTIAL（真实双场景已完成但工具路径相同，验收调整待用户批准）、N4 PASS（政策 Evidence 绑定边界已披露）、N5 PARTIAL、N6 IN_PROGRESS。
+
+
+## 9. R25 最终收口状态（2026-12-03）
+
+本节更新的是执行状态，不改写第 1 节原始业务验收条件：真实临期与非临期场景仍要求模型根据观察表现不同的工具路径。用户是否批准将“情景相关工具选择差异”移交 #39 Agent Eval 尚待确认；确认前 N3 与 PR #105 保持 PARTIAL / Draft。
+
+- N0：PASS；仅只读回读隔离真实会话及数据库。
+- N1：PASS；不扩展领域契约。
+- N2：PASS；已有真实工具调用和产品链证据。
+- N3：PARTIAL；两个真实场景均由模型自主调用商品、批次、Markdown 和草案提交工具，但核心工具集合相同；模型回复和持久化草案已分别核实。
+- N4：PASS（明确证据边界）；临期绑定商品、批次、政策/测算 Evidence；非临期仅绑定商品与批次 Evidence。NO_ACTION 的 Operations 为空，状态 DRAFTED，不含审批/执行权限。
+- N5：PARTIAL（总体）；R25 定向 Product API 回归 2/2、根 build、根 typecheck、docs:check、diff check 通过。既有 build:all 的 Agent Runner TS2322 和根全量测试失败历史保留，不宣称全绿；本轮未重跑根全量测试。
+- N6：IN_PROGRESS；更新现有 PR #105，等待用户对工具路径验收调整作出批准；批准后才可将 PR 转 Ready 并同步 Issue #27 为 REVIEW。
+
+R25 冻结的实际修改范围：
+- `src/personal-agent/product-runtime.ts`：完成结果投影时按原生 Session/Submission 查验已持久化 Draft/Revision/Operation，并附加宿主状态回执；不可验证则明确标记。
+- `tests/retailops-analysis-runtime.test.ts`：合成 Product API 回归验证宿主回执与原始 Native Durable Assistant 记录不变。
+- `docs/retailops/acceptance/RETAIL-06.md`：追加 R25 真实证据、状态解释、节点矩阵及回归回执。
+- `docs/retailops/plans/RETAIL-06-EXECUTION-PLAN.md`：更新执行状态与实际窄修改范围。原始契约与 N3 标准不变。

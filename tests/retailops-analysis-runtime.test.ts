@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { createServer, type ServerResponse } from 'node:http';
 import { randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import Database from 'better-sqlite3';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -760,6 +761,55 @@ test('formal Product API uses the isolated R24 ledger across synthetic NO_ACTION
   } finally {
     completedScenarios.close();
   }
+
+  const projectedMessages = await request(
+    '/api/groups/' + encodeURIComponent(jid) + '/messages?agentId=' +
+      encodeURIComponent(sessionId) + '&limit=100',
+  );
+  expect(projectedMessages.status).toBe(200);
+  const projectedAnalysisReplies = (projectedMessages.body.messages as {
+    sender?: string; content?: string;
+  }[]).filter((message) =>
+    message.sender === 'pi-durable' &&
+    message.content?.includes('SYNTHETIC_RETAIL_ANALYSIS_COMPLETE'),
+  );
+  expect(projectedAnalysisReplies).toHaveLength(2);
+  const projectedTexts = projectedAnalysisReplies.map((message) => message.content!);
+  expect(projectedTexts.every((value) =>
+    value.includes('SYNTHETIC_RETAIL_ANALYSIS_COMPLETE') &&
+    value.includes('宿主草案回执（以已验证的 Draft/Revision 持久化状态为准）'),
+  )).toBe(true);
+  expect(projectedTexts.filter((value) =>
+    value.includes('已保存 NO_ACTION 草案') && value.includes('Operations 为空'),
+  )).toHaveLength(1);
+  expect(projectedTexts.filter((value) =>
+    value.includes('已保存 ACTION_PROPOSED 草案') &&
+    value.includes('关联 Operation 保持 PROPOSED'),
+  )).toHaveLength(1);
+
+  // The native Pi transcript retains the provider's original final reply;
+  // only the separate Product projection appends the verified host receipt.
+  const nativeSession = new Database(
+    path.join(root, 'data', 'db', 'durable-sessions', sessionId + '.sqlite'),
+    { readonly: true, fileMustExist: true },
+  );
+  try {
+    const records = nativeSession.prepare(
+      'SELECT record FROM entries ORDER BY commit_seq',
+    ).all() as { record: string }[];
+    const nativeFinals = records.flatMap(({ record }) => {
+      const entry = JSON.parse(record) as { model?: { role: string; content?: { type: string; text?: string }[] }[] };
+      return (entry.model ?? [])
+        .filter((message) => message.role === 'assistant')
+        .flatMap((message) => (message.content ?? [])
+          .filter((block) => block.type === 'text')
+          .map((block) => block.text ?? ''));
+    }).filter((value) => value === 'SYNTHETIC_RETAIL_ANALYSIS_COMPLETE');
+    expect(nativeFinals).toHaveLength(2);
+  } finally {
+    nativeSession.close();
+  }
+
   const ledger = JSON.parse(fs.readFileSync(path.join(root, 'data', 'db', 'retailops', 'retail-06', 'model-budgets', 'instance.json'), 'utf8')) as { calls: { state: string; usage?: { output: number } }[] };
   expect(ledger.calls).toHaveLength(10);
   expect(ledger.calls.every((call) => call.state === 'confirmed')).toBe(true);

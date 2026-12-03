@@ -365,3 +365,47 @@ RETAIL-06 继续 IN_PROGRESS，不标记 DONE，不解锁 #28。
 | N6 | IN_PROGRESS | 更新现有 PR #105 的验收记录和说明，保持 Draft、Issue #27 OPEN/IN_PROGRESS，等待主控 Review。 |
 
 **最终结论：PARTIAL。** 临期 ACTION_PROPOSED 与非临期 NO_ACTION 的真实产品链及持久化均已有可复核证据；N3 的不同工具路径标准未满足，因此 #27 未完成、Issue 不关闭、#28 不解锁。本轮不追加真实调用、不扩大批准预算，也不把草案生成结果表述为完整经营分析验收。
+
+### O. R25 最终回复与草案状态一致性收口（2026-12-03）
+
+#### 回读范围与原始回复
+
+- 只读回读隔离实例 `127.0.0.1:39484` 的两份 Durable Session 数据库：`data/db/durable-sessions/326dc744-23a6-408a-a23c-793b2b3b39bf.sqlite` 与 `data/db/durable-sessions/d10171ab-13ea-42b3-867f-df09f5cbdb18.sqlite`；并与 `data/retailops/retailops.sqlite` 中的 Draft、DraftRevision、Evidence 和 Operation 交叉核对。没有读取 Provider 凭据文件，没有发起模型请求，也没有修改这些历史数据库。
+- 临期 Session 的原生最终 Assistant 回复在 entries.commit_seq=122；开头为“已保存：DRAFTED（初始草案，未审批、未执行）”，列出 ACTION_PROPOSED、候选 ordinal 0、结果引用 `744e7294-0d32-4384-9a85-4cf0942e01e3`，末尾为“本次未审批、未调价、未写库”。
+- 非临期 Session 的原生最终 Assistant 回复在 entries.commit_seq=164；开头为“已保存，状态为 DRAFTED。”，列出 NO_ACTION、proposal 未填、无 Operations；解释首次提交因 Evidence 不在 Draft snapshot 被拒，且从成功提交中移除政策 Evidence；末尾为“本草案仅为初始 DRAFTED，未审批、未执行、未写库”。
+- 两份完整原始回复仍保留于各自 Native Durable SQLite。“未审批/未执行/未调价”与实际状态一致；“未写库”究竟意指模型未直接写数据库，还是误述草案状态，现有证据无法证明其主观含义。按用户可见的状态断言，它与可信持久化回执矛盾，应标记为不准确。历史文本不改写。
+
+#### 可信工具回执、Evidence、Trace 与持久化状态
+
+- 临期 Submission 9 的原生工具调用顺序与结果：商品 `retailops_get_product` → FOUND（call `call_00_ET_xkD9q5MuINsiPqIlQriO4604`，resultRef `8cd8d638-9a3c-4b71-a084-cc0cfd8182cf`）；批次 `retailops_get_batch` → FOUND（`call_01_ET_Nxm14I1VcWMcbOI0yE5H1260`，`1f73e46f-b501-48a9-825f-f84eea5d2832`）；测算 `retailops_measure_markdown` → PROPOSAL（`call_00_Hkt6heOYnEN94qcDFWLS0879`，`744e7294-0d32-4384-9a85-4cf0942e01e3`）；提交 `retailops_submit_analysis_draft` → DRAFTED（`call_00_aCQWEhgeXwUXlYD55OgW9576`）。工具结果及调用 ID 均在该 Submission 的原生记录中。
+- 临期已保存 Draft `analysis-draft-c2d4b5e1ebe8b5f2558fc89d8e91370eb12b9cb6d27b7c95a7390d2253eba4d6` 状态 DRAFTED、Revision 1 的 canonical digest 为 `sha256:2ffccdfcbb3fa087daf7fff67b88f334d5267ecd20214ccbe3ca2f788b076f5a`；Draft digest 为 `sha256:b72ec8253f938700541fc05030b9fdf0c97c08c9408a382c5a07b500d3d54d39`。Operation `analysis-operation-b0db119e40b19446a9c8d26752fce7355c13f09716282e0bf0cf8ebad48bfaa7` 为 MARKDOWN_PROPOSAL / PROPOSED。Evidence binding 对应商品、临期批次和 Markdown 结果，Trace 绑定 Session、Submission 9 与四个调用 ID；Operation 未审批、未执行。
+- 非临期 Submission 9 的原生工具调用与结果：批次 `retailops_get_batch` → FOUND（call `call_00_ET_xlEU5rt2qQLn6CXrbwUe6406`，resultRef `2e426d55-0d3b-4984-927a-b29df91c4641`）；商品 `retailops_get_product` → FOUND（`call_01_ET_AcvBD7pFVdByid9qnwiA5727`，`514db692-982e-4f8d-a8d5-7c875742fd5c`）；Markdown 测算返回 PROPOSAL（`call_00_4ykkypH2Tur9610aW7Dt4424`，`9b37081f-9784-445d-8c87-6c24d748aeb6`）。第一次提交 call `call_00_aN5eYx8nxa6tS2bGLrtE8702` 被宿主以 “Bound Evidence must be in the Draft snapshot” 拒绝；成功重提 call `call_00_kNYb8HUFakqbyqUEMo010035` 返回 DRAFTED。两次结果都保留在原生记录。
+- 非临期 Draft `analysis-draft-65e43fdf0d403758ece7765a8479fd729d9395fcbe487d4105991be51b65d7fd` 为 DRAFTED，Revision 1 canonical digest 为 `sha256:f0c73902e5ab157ac264a1a0486c5cc33eb8817ca27624d95012aa4aaac9b97e`，Draft digest 为 `sha256:1262e6107692db5bf116693300d2a09e7639e6440d6307cc633d3490fe15b60b`；Operations 为空。成功 Revision 的 Evidence digest/binding 仅含商品 `evidence-retailops-r24-product` 和非临期批次 `evidence-retailops-r24-batch-non-expiring`，Trace 绑定该 Session、Submission 9 及商品/批次/成功提交调用。Draft 保存了 policy ID/revision，但成功 NO_ACTION Revision 没有政策 Evidence binding；没有以未绑定政策 Evidence 声称政策已验证。Markdown Tool Result 曾存在，但不属于该成功 Draft 的 Evidence binding。
+- 两个真实场景最终使用了相同核心工具集合（商品、批次、Markdown 测算、草案提交）；只存在顺序/结果/disposition 差异，没有达到工具路径不同的原验收标准。NO_ACTION 保持空 Operations 且仅 DRAFTED；未产生审批或执行副作用。
+
+#### 产品最终结果修正及回归
+
+- `src/personal-agent/product-runtime.ts` 现在只在已完成 Product Runtime 结果投影时，使用本次 `waitForInputResult` 返回的原生 Submission ID 查找同一 Session/Submission 的 DraftRevision。仅当 Revision 与 Draft 均为当前 DRAFTED，NO_ACTION 的 Operations 为空，或 ACTION_PROPOSED 的唯一 Operation 为 PROPOSED 时，附加宿主生成的状态、revision 和 canonical digest 回执；未找到或无法校验时明确显示未确认/无法验证，不接受模型自述作为保存证明。
+- 原生 Assistant 回复及 `bindProductTaskSource` 输入保持原样，未更改历史会话；产品可见结果增加可信宿主回执，明确“已保存 DRAFTED”以及“未审批/未执行调价”。本回执没有把未执行误说成未保存。
+- 新增的正式 Product API 合成回归断言两种情景的用户可见最终结果均含相符的宿主回执，并验证 Native Durable SQLite 内原始合成 Assistant 最终文本仍保持原值。首次测试发现 monitor 收到的 ProductInput 是提交前快照，其 `submission_id` 仍为 null；实现已改用 monitor 的原生 Submission ID，随后定向测试通过。测试不发送真实模型请求。
+- NO_ACTION 的政策 Evidence 限制按上节如实保留；本修正不扩大 Evidence 绑定，不增加工具或状态能力。
+
+#### 最新 N0–N6 验收矩阵
+
+| 节点 | 状态 | R25 最新结论 |
+|---|---|---|
+| N0 | PASS | 复核既有隔离实例、R24 批次和历史记录；运行仅做只读回读，无新预算、无新请求。 |
+| N1 | PASS | Analysis Profile/Skill、结构化决策、硬规则及受控草案提交保持已验收。 |
+| N2 | PASS | 真实 Product Runtime、精确工具集、Native Trace 与 Draft 提交链已有真实及合成证据。 |
+| N3 | PARTIAL | 临期 ACTION_PROPOSED 与非临期 NO_ACTION 均由真实模型自主调用工具并成功保存；两个场景核心工具集合相同。将“情景相关工具路径差异”改由 #39 Agent Eval 量化的建议尚未获用户批准，因此保留原标准，不标通过。 |
+| N4 | PASS（范围注明） | 两份 Draft/Revision、Evidence binding、Trace、Digest、PROPOSED/空 Operations 状态已回读。NO_ACTION 未绑定政策 Evidence，此点不表述为已验证；拒绝审批与调价执行能力的既有约束保持。 |
+| N5 | PARTIAL | 本轮 R25 变更的 targeted Product API 2/2、`npm run build`、`npm run typecheck`、`npm run docs:check` 和 `git diff --check` 均通过。总体全量回归仍非全绿：保留既有 `npm run build:all` 的 Agent Runner TS2322 基线失败及根全量测试历史失败，不扩展基线例外；本轮未重跑根全量测试。 |
+| N6 | IN_PROGRESS | 更新现有 PR #105 和 Issue #27 回执；等待用户批准将工具路径差异转为 #39 Agent Eval 指标。批准前 PR 保持 Draft、Issue 保持 OPEN / IN_PROGRESS。 |
+
+**R25 结论：PARTIAL。** 两份真实草案及其持久化事实已核实；此前“未写库”属于错误/矛盾的最终回复措辞，已在正式产品结果投影中增加可验证宿主回执，原始模型记录保持不变。R24 真实模型预算、9 笔 confirmed 和 UNKNOWN 费用不变；旧 uncertain 账本不变。工具路径差异验收调整待用户批准；未获批准前不转 Ready for review、不关闭 #27、不解锁 #28。
+
+#### R25 变更范围与证据位置
+
+- 本轮代码/测试：`src/personal-agent/product-runtime.ts`、`tests/retailops-analysis-runtime.test.ts`。
+- 本轮文档：`docs/retailops/acceptance/RETAIL-06.md`、`docs/retailops/plans/RETAIL-06-EXECUTION-PLAN.md`。原始 Issue 验收标准未改写。
+- 完整原始模型回复、Native Tool Call/Result 和 Session Trace 保留在上述 R24 隔离 worktree 的两个 Durable Session SQLite 文件；草案、Revision、Evidence 和 Operation 保留于同 worktree 的 `data/retailops/retailops.sqlite`。日志：`data/logs/retail-06-r24-analysis-server-restart.log`。本轮未截取截图。凭据文件未读取、复制或提交。

@@ -699,6 +699,102 @@ function retailOpsAnalysisTaskBinding(source: {
   };
 }
 
+type RetailOpsAnalysisDraftReceipt =
+  | {
+      readonly kind: 'saved';
+      readonly draftId: string;
+      readonly revision: number;
+      readonly digest: string;
+      readonly disposition: 'NO_ACTION' | 'ACTION_PROPOSED';
+    }
+  | { readonly kind: 'not_found' | 'unavailable' };
+
+/** Resolve only the host-persisted DraftRevision bound to this Product Session
+ * and native Submission. The model transcript remains untouched; this receipt
+ * is appended only to the user-facing Product result. */
+function findRetailOpsAnalysisDraftReceipt(
+  sessionId: string,
+  submissionId: number,
+): RetailOpsAnalysisDraftReceipt {
+  if (!Number.isSafeInteger(submissionId) || submissionId <= 0)
+    return { kind: 'unavailable' };
+  try {
+    const database = retailOpsReadDb();
+    const taskId = 'submission-' + submissionId;
+    const matches = database.prepare(
+      "SELECT draft_id, revision FROM draft_revisions " +
+      "WHERE json_extract(payload, '$.trace.sessionId') = ? " +
+      "AND json_extract(payload, '$.trace.taskId') = ?",
+    ).all(sessionId, taskId) as { draft_id: string; revision: number }[];
+    if (matches.length === 0) return { kind: 'not_found' };
+    if (matches.length !== 1) return { kind: 'unavailable' };
+
+    const match = matches[0]!;
+    const revisions = new SqliteDraftRevisionRepository(database);
+    const revision = revisions.findRevisionByDraftIdAndNumber(
+      match.draft_id,
+      match.revision,
+    );
+    const draft = new SqliteDraftRepository(database).findById(match.draft_id);
+    if (
+      !revision ||
+      !draft ||
+      revision.trace.sessionId !== sessionId ||
+      revision.trace.taskId !== taskId ||
+      revision.initialStatus !== 'DRAFTED' ||
+      revisions.getCurrentStatus(revision.draftId, revision.revision) !== 'DRAFTED' ||
+      draft.status !== 'DRAFTED' ||
+      revision.content.analysisDecision?.disposition !== draft.analysisDecision?.disposition
+    )
+      return { kind: 'unavailable' };
+
+    const disposition = draft.analysisDecision?.disposition;
+    if (disposition === 'NO_ACTION') {
+      if (draft.operationIds.length !== 0) return { kind: 'unavailable' };
+    } else if (disposition === 'ACTION_PROPOSED') {
+      if (draft.operationIds.length !== 1) return { kind: 'unavailable' };
+      const operation = new SqliteOperationRepository(database).findById(
+        draft.operationIds[0]!,
+      );
+      if (!operation || operation.status !== 'PROPOSED')
+        return { kind: 'unavailable' };
+    } else {
+      return { kind: 'unavailable' };
+    }
+
+    return {
+      kind: 'saved',
+      draftId: draft.id,
+      revision: revision.revision,
+      digest: revision.canonicalDigest,
+      disposition,
+    };
+  } catch {
+    return { kind: 'unavailable' };
+  }
+}
+
+function appendRetailOpsAnalysisDraftReceipt(
+  modelReply: string,
+  sessionId: string,
+  submissionId: number,
+): string {
+  const receipt = findRetailOpsAnalysisDraftReceipt(sessionId, submissionId);
+  const text = receipt.kind === 'saved'
+    ? [
+        '宿主草案回执（以已验证的 Draft/Revision 持久化状态为准）：',
+        '已保存 ' + receipt.disposition + ' 草案 ' + receipt.draftId +
+          '，revision ' + receipt.revision + '，状态 DRAFTED；canonical digest ' + receipt.digest + '。',
+        receipt.disposition === 'NO_ACTION'
+          ? 'Operations 为空；未审批、未执行调价。'
+          : '关联 Operation 保持 PROPOSED；未审批、未执行调价。',
+      ].join('\n')
+    : receipt.kind === 'not_found'
+      ? '宿主草案回执：未发现与本次 Session/Submission 匹配的有效 DRAFTED 修订，不能据模型文字确认已保存。'
+      : '宿主草案回执：目前无法验证本次 Draft/Revision 状态，保存结果未确认。';
+  return modelReply + (modelReply.endsWith('\n') ? '' : '\n') + '\n---\n' + text;
+}
+
 function createRetailOpsPiParameters(
   name: string,
   validationScope?: RetailOpsValidationScope,
@@ -3312,6 +3408,16 @@ export class ProductRuntimeService {
     const failure = result.completed
       ? null
       : classifyDurableFailure(result.reason, result.reasonDetail);
+    const projectedAnswer =
+      result.completed &&
+      RETAILOPS_ANALYSIS_CONFIG &&
+      Number.isSafeInteger(id) && id > 0
+        ? appendRetailOpsAnalysisDraftReceipt(
+            result.text,
+            input.session_id,
+            id,
+          )
+        : result.text;
     let projected:
       | {
           id: string;
@@ -3352,7 +3458,7 @@ export class ProductRuntimeService {
           sender: 'pi-durable',
           sender_name: 'MiniClaw',
           content: result.completed
-            ? result.text
+            ? projectedAnswer
             : durableIncompleteAnswer(result.reason, result.reasonDetail),
           timestamp,
           is_from_me: true,
