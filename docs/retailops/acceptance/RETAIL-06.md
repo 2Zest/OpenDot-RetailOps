@@ -405,9 +405,9 @@ RETAIL-06 继续 IN_PROGRESS，不标记 DONE，不解锁 #28。
 | N3 | PARTIAL | 临期 ACTION_PROPOSED 与非临期 NO_ACTION 均由真实模型自主调用工具并成功保存；两个场景核心工具集合相同。将“情景相关工具路径差异”改由 #39 Agent Eval 量化的建议尚未获用户批准，因此保留原标准，不标通过。 |
 | N4 | PASS（范围注明） | 两份 Draft/Revision、Evidence binding、Trace、Digest、PROPOSED/空 Operations 状态已回读。NO_ACTION 未绑定政策 Evidence，此点不表述为已验证；拒绝审批与调价执行能力的既有约束保持。 |
 | N5 | PARTIAL | 本轮 R25 变更的 targeted Product API 2/2、`npm run build`、`npm run typecheck`、`npm run docs:check` 和 `git diff --check` 均通过。总体全量回归仍非全绿：保留既有 `npm run build:all` 的 Agent Runner TS2322 基线失败及根全量测试历史失败，不扩展基线例外；本轮未重跑根全量测试。 |
-| N6 | IN_PROGRESS | 更新现有 PR #105 和 Issue #27 回执；等待用户批准将工具路径差异转为 #39 Agent Eval 指标。批准前 PR 保持 Draft、Issue 保持 OPEN / IN_PROGRESS。 |
+| N6 | REVIEW | 用户已批准将工具路径差异作为 #39 Agent Eval 后续指标；PR #105 转 Ready for review，Issue #27 保持 Open 并同步 REVIEW。该调整不将 N3 标为 PASS。 |
 
-**R25 结论：PARTIAL。** 两份真实草案及其持久化事实已核实；此前“未写库”属于错误/矛盾的最终回复措辞，已在正式产品结果投影中增加可验证宿主回执，原始模型记录保持不变。R24 真实模型预算、9 笔 confirmed 和 UNKNOWN 费用不变；旧 uncertain 账本不变。工具路径差异验收调整待用户批准；未获批准前不转 Ready for review、不关闭 #27、不解锁 #28。
+**R25 结论：PARTIAL。** 两份真实草案及其持久化事实已核实；此前“未写库”属于错误/矛盾的最终回复措辞，已在正式产品结果投影中增加可验证宿主回执，原始模型记录保持不变。R24 真实模型预算、9 笔 confirmed 和 UNKNOWN 费用不变；旧 uncertain 账本不变。用户已批准把工具路径差异作为 #39 Agent Eval 后续量化指标；原 N3 结果仍为 PARTIAL，不伪称通过。PR #105 转为 Ready for review，Issue #27 保持 Open 并同步 REVIEW；不关闭 #27、不解锁 #28。
 
 #### R25 变更范围与证据位置
 
