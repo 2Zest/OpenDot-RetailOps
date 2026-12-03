@@ -3787,14 +3787,17 @@ export class ProductRuntimeService {
     const riskReviewHandoff = handoffForProductSession(input.session_id);
     const isRiskReviewHandoff = !!RETAILOPS_RISK_REVIEW_PROFILE_ID
       && riskReviewHandoff?.target_bot_id === RETAILOPS_RISK_REVIEW_PROFILE_ID;
-    if (!result.completed && isRiskReviewHandoff && riskReviewHandoff && id > 0) {
+    let riskReviewStatusNote: string | undefined;
+    if (isRiskReviewHandoff && riskReviewHandoff && id > 0) {
       try {
         const target = riskReviewTargetForHandoff(riskReviewHandoff);
         const currentHandoff = handoffForProductSession(input.session_id);
         if (!target || !currentHandoff || currentHandoff.id !== riskReviewHandoff.id
-          || currentHandoff.session_id !== input.session_id || currentHandoff.target_bot_id !== RETAILOPS_RISK_REVIEW_PROFILE_ID
+          || currentHandoff.session_id !== input.session_id
+          || currentHandoff.target_bot_id !== RETAILOPS_RISK_REVIEW_PROFILE_ID
           || currentHandoff.submission_id !== id)
           throw new Error('RETAILOPS_RISK_REVIEW_FAILURE_TARGET_MISMATCH');
+
         const database = retailOpsReadDb();
         const repositories = {
           drafts: new SqliteDraftRepository(database),
@@ -3805,50 +3808,105 @@ export class ProductRuntimeService {
           policies: new SqlitePolicyRepository(database),
         };
         const revisions = new SqliteDraftRevisionRepository(database);
-        const decision = result.reason === 'timeout' || result.reason === 'stalled' ? 'TIMEOUT' : 'FAILED';
-        const recorded = recordUnavailableRiskReview({
-          ...target,
-          reviewer: {
-            profileId: RETAILOPS_RISK_REVIEW_PROFILE_ID,
+        const revision = revisions.findRevisionByDraftIdAndNumber(target.draftId, target.revision);
+        const latest = revisions.findLatestRevision(target.draftId);
+        const priorReceipt = revisions.findRiskReviewByDraftRevision(target.draftId, target.revision);
+        const observedTaskId = Number.isSafeInteger(result.taskId) && Number(result.taskId) > 0
+          ? String(result.taskId)
+          : null;
+        const currentStatus = revisions.getCurrentStatus(target.draftId, target.revision);
+        const priorStatus = priorReceipt?.decision === 'PASS' ? 'AWAITING_MANAGER'
+          : priorReceipt?.decision === 'REJECTED' ? 'RISK_REJECTED'
+            : priorReceipt?.decision === 'FAILED' ? 'RISK_FAILED'
+              : priorReceipt?.decision === 'TIMEOUT' ? 'RISK_TIMEOUT'
+                : priorReceipt?.decision === 'NOT_APPLICABLE' ? 'DRAFTED' : undefined;
+        const priorDisposition = revision?.content.analysisDecision?.disposition;
+        const priorReceiptBound = !!priorReceipt && !!revision && !!latest
+          && revision.canonicalDigest === target.canonicalDigest
+          && latest.revision === target.revision && latest.canonicalDigest === target.canonicalDigest
+          && priorReceipt.draftId === target.draftId
+          && priorReceipt.revision === target.revision
+          && priorReceipt.canonicalDigest === target.canonicalDigest
+          && priorReceipt.reviewer.profileId === RETAILOPS_RISK_REVIEW_PROFILE_ID
+          && priorReceipt.reviewer.sessionId === input.session_id
+          && priorReceipt.reviewer.handoffId === currentHandoff.id
+          && priorReceipt.reviewer.submissionId === id
+          && priorReceipt.reviewer.productInputId === input.id
+          && (observedTaskId === null || priorReceipt.reviewer.taskId === observedTaskId)
+          && priorStatus === currentStatus
+          && (priorReceipt.decision !== 'NOT_APPLICABLE' || priorDisposition === 'NO_ACTION')
+          && (priorReceipt.decision === 'NOT_APPLICABLE' || priorDisposition === 'ACTION_PROPOSED');
+
+        if (priorReceiptBound && priorReceipt) {
+          const completedReview = ['PASS', 'REJECTED', 'NOT_APPLICABLE'].includes(priorReceipt.decision);
+          riskReviewStatusNote = result.completed
+            ? completedReview
+              ? '[Host risk status] Verified receipt for this Handoff: ' + priorReceipt.decision + '; Draft status is ' + currentStatus + '. This is not approval or execution.'
+              : '[Host risk status] Handoff ended, but the risk receipt is ' + priorReceipt.decision + '; risk review is not successful. Draft status is ' + currentStatus + '.'
+            : completedReview
+              ? '[Host risk status] The Handoff final natural-language response did not complete, but its risk receipt ' + priorReceipt.decision + ' was persisted. Draft status remains ' + currentStatus + '; the receipt is authoritative.'
+              : '[Host risk status] Handoff execution failed; its ' + priorReceipt.decision + ' blocking receipt is retained. Draft status is ' + currentStatus + '.';
+        } else if (priorReceipt) {
+          riskReviewStatusNote = '[Host risk status] An existing receipt could not be bound to this Handoff. This is not a successful risk review; Draft status was not changed (' + (currentStatus ?? 'UNKNOWN') + ').';
+          logger.error({
             sessionId: input.session_id,
-            handoffId: currentHandoff.id,
-            submissionId: id,
-            taskId: Number.isSafeInteger(result.taskId) && Number(result.taskId) > 0 ? String(result.taskId) : null,
-            productInputId: input.id,
-          },
-          decision,
-        }, {
-          sources: repositories,
-          revisions,
-          trustedResults: new Map(),
-          asOf: () => ({ basis: 'INSTANT' as const, value: new Date().toISOString() }),
-          authorize: () => {
-            this.authorize(input.session_id);
-            const current = handoffForProductSession(input.session_id);
-            if (!current || current.id !== riskReviewHandoff.id || current.submission_id !== id
-              || current.target_bot_id !== RETAILOPS_RISK_REVIEW_PROFILE_ID)
-              throw new Error('RETAILOPS_RISK_REVIEW_FAILURE_AUTHORITY_CHANGED');
-          },
-          transaction: <T>(action: () => T extends PromiseLike<unknown> ? never : T) =>
-            withRetailOpsTransaction(database, action),
-        });
-        logger.warn({
-          sessionId: input.session_id,
-          inputId: input.id,
-          decision,
-          taskId: recorded.receipt.reviewer.taskId,
-          currentStatus: recorded.currentStatus,
-        }, 'RetailOps risk review ended without a model opinion; Draft blocked');
+            inputId: input.id,
+            code: 'RETAILOPS_RISK_REVIEW_RECEIPT_BINDING_MISMATCH',
+          }, 'Risk review Handoff did not match the persisted receipt');
+        } else {
+          const decision = result.reason === 'timeout' || result.reason === 'stalled' ? 'TIMEOUT' : 'FAILED';
+          const recorded = recordUnavailableRiskReview({
+            ...target,
+            reviewer: {
+              profileId: RETAILOPS_RISK_REVIEW_PROFILE_ID,
+              sessionId: input.session_id,
+              handoffId: currentHandoff.id,
+              submissionId: id,
+              taskId: observedTaskId,
+              productInputId: input.id,
+            },
+            decision,
+            ...(result.completed ? { reason: 'COMPLETED_WITHOUT_RECEIPT' as const }
+              : decision === 'TIMEOUT' ? { reason: 'TIMEOUT' as const }
+                : { reason: 'EXECUTION_FAILED' as const }),
+          }, {
+            sources: repositories,
+            revisions,
+            trustedResults: new Map(),
+            asOf: () => ({ basis: 'INSTANT' as const, value: new Date().toISOString() }),
+            authorize: () => {
+              this.authorize(input.session_id);
+              const current = handoffForProductSession(input.session_id);
+              if (!current || current.id !== riskReviewHandoff.id || current.submission_id !== id
+                || current.target_bot_id !== RETAILOPS_RISK_REVIEW_PROFILE_ID)
+                throw new Error('RETAILOPS_RISK_REVIEW_FAILURE_AUTHORITY_CHANGED');
+            },
+            transaction: <T>(action: () => T extends PromiseLike<unknown> ? never : T) =>
+              withRetailOpsTransaction(database, action),
+          });
+          riskReviewStatusNote = result.completed
+            ? '[Host risk status] Reviewer Handoff ended normally but did not persist a valid review receipt. The host recorded FAILED; Draft status is ' + recorded.currentStatus + '. The original model reply is preserved above; this is not a successful business review.'
+            : '[Host risk status] Reviewer Handoff did not complete; the host recorded ' + recorded.receipt.decision + '; Draft status is ' + recorded.currentStatus + '.';
+          logger.warn({
+            sessionId: input.session_id,
+            inputId: input.id,
+            decision: recorded.receipt.decision,
+            taskId: recorded.receipt.reviewer.taskId,
+            currentStatus: recorded.currentStatus,
+            completedWithoutReceipt: result.completed,
+          }, 'RetailOps risk review ended without a successful structured review receipt');
+        }
       } catch (error) {
+        riskReviewStatusNote = '[Host risk status] Unable to verify a valid Reviewer receipt; this result is not reported as a successful business review.';
         logger.error({
           sessionId: input.session_id,
           inputId: input.id,
           code: 'RETAILOPS_RISK_REVIEW_TERMINAL_RECEIPT_NOT_COMMITTED',
           errorClass: error instanceof Error ? error.name : 'UnknownError',
-        }, 'Unable to persist the RetailOps risk review failure receipt');
+        }, 'Unable to verify or persist the RetailOps risk review terminal receipt');
       }
     }
-    const projectedAnswer =
+    const projectedBase =
       result.completed &&
       RETAILOPS_ANALYSIS_CONFIG &&
       !isRiskReviewHandoff &&
@@ -3859,6 +3917,9 @@ export class ProductRuntimeService {
             id,
           )
         : result.text;
+    const projectedAnswer = riskReviewStatusNote
+      ? [projectedBase, riskReviewStatusNote].filter(Boolean).join('\n\n')
+      : projectedBase;
     let projected:
       | {
           id: string;
@@ -3889,7 +3950,7 @@ export class ProductRuntimeService {
             input,
             result.answerEntryId,
             result.taskId,
-            result.text,
+            riskReviewStatusNote ? projectedAnswer : result.text,
             { traceId: result.traceId },
           );
         if (answer && !answer.project) return;
@@ -3900,7 +3961,10 @@ export class ProductRuntimeService {
           sender_name: 'MiniClaw',
           content: result.completed
             ? projectedAnswer
-            : durableIncompleteAnswer(result.reason, result.reasonDetail),
+            : [
+                durableIncompleteAnswer(result.reason, result.reasonDetail),
+                riskReviewStatusNote,
+              ].filter(Boolean).join('\n\n'),
           timestamp,
           is_from_me: true,
         };

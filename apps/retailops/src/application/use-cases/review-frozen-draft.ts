@@ -70,6 +70,7 @@ const unavailableCommandSchema = z.object({
     productInputId: opaqueReferenceSchema,
   }).strict(),
   decision: z.enum(['FAILED', 'TIMEOUT']),
+  reason: z.enum(['COMPLETED_WITHOUT_RECEIPT', 'EXECUTION_FAILED', 'TIMEOUT']).optional(),
 }).strict();
 
 export class RiskReviewError extends Error {
@@ -98,6 +99,34 @@ const readCommandSchema = z.object({
 }).strict();
 
 export type ReadFrozenDraftReviewCommand = z.infer<typeof readCommandSchema>;
+
+function sameReviewer(left: DraftRiskReviewEvent['reviewer'], right: ReviewFrozenDraftCommand['reviewer']): boolean {
+  return left.profileId === right.profileId
+    && left.sessionId === right.sessionId
+    && left.handoffId === right.handoffId
+    && left.submissionId === right.submissionId
+    && left.taskId === right.taskId
+    && left.productInputId === right.productInputId;
+}
+
+function sameReviewReplay(receipt: DraftRiskReviewEvent, command: ReviewFrozenDraftCommand): boolean {
+  if (!sameReviewer(receipt.reviewer, command.reviewer)
+    || receipt.trace.toolCallIds.length !== command.reviewerToolCallIds.length
+    || receipt.trace.toolCallIds.some((id, index) => id !== command.reviewerToolCallIds[index]))
+    return false;
+
+  // NO_ACTION has no model opinion by contract; exact native Reviewer/tool-call
+  // identity is the idempotency key for its NOT_APPLICABLE event.
+  if (receipt.decision === 'NOT_APPLICABLE')
+    return receipt.modelOpinion.status === 'NOT_REQUESTED'
+      && receipt.hardRules.result === 'NOT_APPLICABLE';
+
+  return receipt.modelOpinion.status === 'PROVIDED'
+    && receipt.modelOpinion.recommendation === command.recommendation
+    && receipt.modelOpinion.summary === command.summary
+    && receipt.modelOpinion.concerns.length === command.concerns.length
+    && receipt.modelOpinion.concerns.every((concern, index) => concern === command.concerns[index]);
+}
 
 function equal(left: unknown, right: unknown): boolean {
   return canonicalizeDraftRevisionValue(left) === canonicalizeDraftRevisionValue(right);
@@ -381,6 +410,20 @@ export function reviewFrozenDraft(
     const revision = dependencies.revisions.findRevisionByDraftIdAndNumber(command.draftId, command.revision);
     if (!revision || revision.canonicalDigest !== command.canonicalDigest)
       throw new RiskReviewError('REVISION_DIGEST_MISMATCH', 'Reviewer target does not match the frozen revision digest');
+    const latest = dependencies.revisions.findLatestRevision(command.draftId);
+    if (!latest || latest.revision !== revision.revision || latest.canonicalDigest !== revision.canonicalDigest)
+      throw new RiskReviewError('REVISION_CHANGED', 'The frozen DraftRevision is no longer the latest revision');
+
+    const existing = dependencies.revisions.findRiskReviewByDraftRevision(command.draftId, command.revision);
+    if (existing !== undefined) {
+      if (!sameReviewReplay(existing, command))
+        throw new RiskReviewError('REVIEW_ALREADY_RECORDED', 'A different Reviewer decision is already recorded for this frozen revision');
+      return {
+        receipt: existing,
+        currentStatus: dependencies.revisions.getCurrentStatus(command.draftId, command.revision) ?? 'DRAFTED',
+      };
+    }
+
     const draftValue = dependencies.sources.drafts.findById(command.draftId);
     const draft = draftSchema.safeParse(draftValue);
     if (!draft.success || draft.data.id !== command.draftId || draft.data.status !== 'DRAFTED'
@@ -443,6 +486,10 @@ export function recordUnavailableRiskReview(
   const parsed = unavailableCommandSchema.safeParse(rawCommand);
   if (!parsed.success) throw new RiskReviewError('INVALID_COMMAND', parsed.error.message);
   const command = parsed.data;
+  if ((command.reason === 'TIMEOUT' && command.decision !== 'TIMEOUT')
+    || (command.reason === 'COMPLETED_WITHOUT_RECEIPT' && command.decision !== 'FAILED')
+    || (command.reason === 'EXECUTION_FAILED' && command.decision !== 'FAILED'))
+    throw new RiskReviewError('INVALID_COMMAND', 'Unavailable review reason does not match its terminal decision');
   dependencies.authorize();
   return dependencies.transaction(() => {
     dependencies.authorize();
@@ -463,7 +510,9 @@ export function recordUnavailableRiskReview(
     const sourceBindings = revision.content.analysisDecision?.evidenceBindings.map(sourceBinding) ?? [];
     if (sourceBindings.length === 0)
       throw new RiskReviewError('SOURCE_BINDING_MISSING', 'Failed Review has no frozen Analysis source binding');
-    const findingCode = command.decision === 'TIMEOUT' ? 'REVIEW_TIMEOUT' : 'REVIEW_EXECUTION_FAILED';
+    const findingCode = command.reason === 'COMPLETED_WITHOUT_RECEIPT'
+    ? 'REVIEW_RESPONSE_WITHOUT_RECEIPT'
+    : command.decision === 'TIMEOUT' ? 'REVIEW_TIMEOUT' : 'REVIEW_EXECUTION_FAILED';
     const receipt = draftRiskReviewEventSchema.parse({
       kind: 'DRAFT_RISK_REVIEW_RECORDED',
       draftId: revision.draftId,

@@ -3,7 +3,7 @@
 日期：2026-12-03
 Issue：[#28 RETAIL-08｜独立风控审查](https://github.com/2Zest/OpenDot-RetailOps/issues/28)
 分支：feat/retail-08 → develop/retailops
-状态：N0 已批准；N1–N4 合成 Product API/Handoff 验收通过；真实 Reviewer Handoff 仍未完成，首次真实读取受阻，修复后未重跑真实模型；N5 build/typecheck 与相关定向回归通过，全量根测试未完成；N6 更新现有 PR #106 待主控 Review。
+状态：R28 确定性终态与重放补测通过；重启后读取已完成来源 Tool Result 仍因 inactive Owner 被拒；根 typecheck 和 RetailOps 25 文件/234 项测试通过；全量根测试已完成但 12 文件失败、9 项失败，build:all 因 Agent Runner TS2322 失败；真实 Reviewer 因累计 Token 预算不可强制而未运行；N6 更新现有 PR #106，保持 PARTIAL/BLOCKED 等待主控审查。
 
 ## 1. 目标与边界
 
@@ -147,4 +147,15 @@ N0 未启动服务、未访问 Provider、未触碰运行数据库、未调用�
 - 合成产品入口现在先将 Analyst 来源 Runtime 标为 `blocked`，再完成独立 Reviewer Handoff；风险回执仍只能由当前 Reviewer 的受限工具产生，测试同时确认来源保持 `blocked`。Pi Durable 单元测试核对只读授权在读取前后执行；读取期间授权撤销时结果不返回。
 - 最终工程验证：`npm run build` PASS；`npm run typecheck` PASS；`npm test -- --run tests/pi-durable-tool-source.test.ts tests/retailops-risk-review-handoff.test.ts tests/product-runtime-http.test.ts tests/bot-handoff-two-role-http.test.ts tests/bot-handoffs.test.ts` 5 个文件、30/30 PASS。`npm run docs:check` 与 `git diff --check` 在本次文档更新后复核。全量根测试仍未运行完成，沿用 N5 PARTIAL，不宣称全绿。
 - 首轮新增 adapter 回归曾对 `steer` 多输入 Submission 触发既有“一次精确 Submission 仅含一个 UserEntry”的范围拒绝；未放宽该边界。只读授权断言限定在单输入 `followUp` Submission，原 `steer` source-binding 两项仍通过，最终相关套件 30/30。
-- 不再使用 39485 或其他真实 Provider。真实失败、3/3 已用请求、Token usage 与 UNKNOWN 费用维持原记录；未修改隔离服务数据库。真实 N4 仍待后续独立授权预算与复验，当前一次性 Grant 到期前的请求上限已耗尽。
+- 不再使用 39485 或其他真实 Provider。真实失败、3/3 已用请求、Token usage 与 UNKNOWN 费用维持原记录；未修改隔离服务数据库。真实 N4 仍待后续独立授权预算与复验，当前一次性 Grant 到期前的请求上限已耗尽。\n\n## 11. R28 最终验收准备增量（2026-12-03）
+
+- 本轮 HEAD 起点：`c8424cde18a05c2e20d3d9f278fd47bc02d127b0`；集成基线仍为 `7bf5b99d41c4a67f24f0250465f37c6d3f785a41`。
+- 新增产品终态回归：正常 Handoff 文本结束但没有有效 Risk Review Event 时，宿主持久化 FAILED/REVIEW_RESPONSE_WITHOUT_RECEIPT，Draft 进入 RISK_FAILED、Operation 仍 PROPOSED；模型原文保留，宿主说明不将 Handoff completed 混为审查成功。
+- 新增后续自然语言生成失败回归：已提交 PASS 的 Risk Review Event 与 AWAITING_MANAGER 保持；失败 Handoff 不冒充 completed，已完成的业务审查回执不回滚。
+- 风控审查成功重放复用既有 Event ID，不重复事件/迁移；不同意见、Reviewer、Revision 拒绝。ACTION 与 NO_ACTION 均有确定性重放覆盖。
+- 新增 Pi Durable 适配器关闭后以相同 SQLite 重新打开的测试：不 activate/resume Analyst 时，历史结果读取仍因 active Owner 要求被拒；未发送新请求、未重跑旧任务。该限制保留为 BLOCKED，最小只读 Storage seam 方案见验收报告第 3 节。
+- 预算审计：Reviewer Handoff 仅有请求数计数和 Provider 单次输出设置；没有 R08 累计输入/输出 Token 账本。因此 R28 的 5/24,000/5,120/1,024 配额当前不能由代码完整强制，未启动真实模型。需要单独审查最小预算接入后重新申请。
+- 本轮验证：RetailOps build/typecheck PASS；RetailOps 包全套 25 文件/234 项 PASS；定向 Pi/产品 Handoff 2 文件/3 项 PASS；根 typecheck PASS；`npm run build:all` 退出 1（Agent Runner TS2322）；`npm test -- --run` 退出 1（585 文件：560 PASS、12 FAIL、13 SKIP；4,038 项：3,985 PASS、9 FAIL、44 SKIP），日志为 `/tmp/retail08-r28-full-test.log`。
+- `retailops-product-tools.test.ts` 的日期窗口失败在固定集成基线 7bf5b99 上原样复现；其他全量失败未逐项做固定基线复跑，继续保留为未分类，不扩大基线例外。
+- 不运行真实模型；此前 uncertain/UNKNOWN 费用及旧请求账本保持原样；#28 未 DONE，#29 未解锁。
+- 本轮结论：PARTIAL/BLOCKED；PR #106 仍 OPEN，等待主控审查。

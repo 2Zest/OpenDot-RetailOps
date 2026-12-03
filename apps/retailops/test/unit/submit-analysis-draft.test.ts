@@ -766,6 +766,31 @@ describe('RETAIL-06 controlled analysis Draft submission', () => {
     expect(failedResult.currentStatus).toBe('RISK_FAILED');
     expect(failed.revisions.findRiskReviewByDraftRevision(failedDraft.draftId, failedRevision.revision)?.decision)
       .toBe('FAILED');
+
+    const missingReceipt = setup();
+    const missingDraft = submitActionDraft(missingReceipt);
+    const missingRevision = missingReceipt.revisions.findLatestRevision(missingDraft.draftId)!;
+    const missingResult = recordUnavailableRiskReview({
+      draftId: missingDraft.draftId,
+      revision: missingRevision.revision,
+      canonicalDigest: missingRevision.canonicalDigest,
+      reviewer: {
+        profileId: 'reviewer-profile-no-receipt',
+        sessionId: 'reviewer-session-no-receipt',
+        handoffId: 'reviewer-handoff-no-receipt',
+        submissionId: 43,
+        taskId: 'native-reviewer-task-43',
+        productInputId: 'product-input-no-receipt',
+      },
+      decision: 'FAILED',
+      reason: 'COMPLETED_WITHOUT_RECEIPT',
+    }, riskReviewDependencies(missingReceipt));
+    expect(missingResult.currentStatus).toBe('RISK_FAILED');
+    expect(missingResult.receipt).toMatchObject({
+      decision: 'FAILED',
+      hardRules: { result: 'UNAVAILABLE', findingCodes: ['REVIEW_RESPONSE_WITHOUT_RECEIPT'] },
+      modelOpinion: { status: 'UNAVAILABLE' },
+    });
   });
 
   it('rejects a changed digest, a superseded Revision, and missing native Tool Results without writing a receipt', () => {
@@ -903,6 +928,60 @@ describe('RETAIL-06 controlled analysis Draft submission', () => {
     expect(context.revisions.getCurrentStatus(proposal.draftId, revision.revision)).toBe('RISK_REJECTED');
     expect(context.database.prepare("SELECT COUNT(*) AS count FROM draft_revision_events WHERE kind = 'DRAFT_RISK_REVIEW_RECORDED'").get())
       .toEqual({ count: 1 });
+  });
+
+  it('replays the same successful ACTION review receipt without duplicate lifecycle events and rejects changed intent', () => {
+    const context = setup();
+    const proposal = submitActionDraft(context);
+    const revision = context.revisions.findLatestRevision(proposal.draftId)!;
+    const dependencies = riskReviewDependencies(context);
+    const command = {
+      draftId: proposal.draftId,
+      revision: revision.revision,
+      canonicalDigest: revision.canonicalDigest,
+      reviewer: {
+        profileId: 'reviewer-profile-idempotent',
+        sessionId: 'reviewer-session-idempotent',
+        handoffId: 'reviewer-handoff-idempotent',
+        submissionId: 39,
+        taskId: 'reviewer-task-idempotent',
+        productInputId: 'reviewer-input-idempotent',
+      },
+      recommendation: 'PASS' as const,
+      summary: 'The frozen proposal passes this synthetic review.',
+      concerns: ['SIMULATED fixture only'],
+      reviewerToolCallIds: ['read-idempotent', 'submit-idempotent'],
+    };
+
+    const first = reviewFrozenDraft(command, dependencies);
+    const replay = reviewFrozenDraft(command, dependencies);
+    expect(first.receipt.eventId).toBe(replay.receipt.eventId);
+    expect(replay.currentStatus).toBe('AWAITING_MANAGER');
+    expect(context.revisions.getCurrentStatus(proposal.draftId, revision.revision)).toBe('AWAITING_MANAGER');
+    expect(context.database.prepare("SELECT COUNT(*) AS count FROM draft_revision_events WHERE kind='DRAFT_RISK_REVIEW_RECORDED'").get())
+      .toEqual({ count: 1 });
+    expect(context.database.prepare("SELECT COUNT(*) AS count FROM draft_revision_events WHERE kind='DRAFT_STATUS_TRANSITIONED'").get())
+      .toEqual({ count: 2 });
+
+    expectRiskReviewError(
+      () => reviewFrozenDraft({ ...command, summary: 'Different reviewer opinion.' }, dependencies),
+      'REVIEW_ALREADY_RECORDED',
+    );
+    expectRiskReviewError(
+      () => reviewFrozenDraft({
+        ...command,
+        reviewer: { ...command.reviewer, profileId: 'different-reviewer-profile' },
+      }, dependencies),
+      'REVIEW_ALREADY_RECORDED',
+    );
+    expectRiskReviewError(
+      () => reviewFrozenDraft({ ...command, revision: revision.revision + 1 }, dependencies),
+      'REVISION_DIGEST_MISMATCH',
+    );
+    expect(context.database.prepare("SELECT COUNT(*) AS count FROM draft_revision_events WHERE kind='DRAFT_RISK_REVIEW_RECORDED'").get())
+      .toEqual({ count: 1 });
+    expect(context.database.prepare("SELECT COUNT(*) AS count FROM draft_revision_events WHERE kind='DRAFT_STATUS_TRANSITIONED'").get())
+      .toEqual({ count: 2 });
   });
 
   it('rolls back the risk start transition if receipt persistence fails', () => {

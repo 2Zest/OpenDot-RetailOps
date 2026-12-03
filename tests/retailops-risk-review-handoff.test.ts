@@ -219,7 +219,7 @@ afterEach(async () => {
   providerFailureAt = null;
 });
 
-test('risk-review Handoff reads a completed blocked source without resuming it and persists a deterministic review (synthetic Provider)', async () => {
+test('Risk Reviewer distinguishes Handoff execution from persisted review completion (synthetic Provider)', async () => {
   const capabilities = ['retailops_read_risk_review_draft', 'retailops_submit_risk_review'];
   expect(BotRuntimeGrantSchema.safeParse({
     expected_revision: 1, expected_member_revision: 1, runtime_kind: 'node-durable',
@@ -411,6 +411,7 @@ test('risk-review Handoff reads a completed blocked source without resuming it a
       } };
     }
     if (ordinal === 13) return { kind: 'text', text: 'SYNTHETIC_SECOND_ANALYSIS_DRAFT_SAVED' };
+    if (ordinal === 14) return { kind: 'text', text: 'SYNTHETIC_REVIEW_NO_RECEIPT' };
     return { kind: 'text', text: 'SYNTHETIC_RISK_REVIEW_RECORDED' };
   };
 
@@ -467,6 +468,9 @@ test('risk-review Handoff reads a completed blocked source without resuming it a
   }
 
   const target = { draftId, revision: revision.revision, canonicalDigest: revision.canonicalDigest };
+  // The Reviewer submits a valid PASS; the following natural-language request fails.
+  // The persisted review must remain valid while the Handoff/Product Input report failure.
+  providerFailureAt = 8;
   const handoffRequest = await call('/api/bot-groups/' + groupId + '/messages', 'POST', {
     content: [
       'Independently review only the frozen RetailOps proposal below.',
@@ -483,15 +487,33 @@ test('risk-review Handoff reads a completed blocked source without resuming it a
       if (!response.ok) return false;
       const current = await response.json() as any;
       lastHandoffs = current.handoffs;
-      return current.handoffs?.some((handoff: any) =>
-        handoff.target_bot_id === profile.profile.id && handoff.state === 'completed') ?? false;
-    }, 12_000);
+      const handoff = current.handoffs?.find((item: any) => item.target_bot_id === profile.profile.id);
+      if (!handoff) return false;
+      const messagesDb = new Database(path.join(fixtureRoot, 'data', 'db', 'messages.db'));
+      try {
+        const owner = messagesDb.prepare('SELECT session_id FROM bot_handoff_session_origins WHERE handoff_id=?')
+          .get(handoff.id) as { session_id: string } | undefined;
+        const input = owner ? messagesDb.prepare(
+          'SELECT state FROM product_session_inputs WHERE session_id=? ORDER BY created_at DESC LIMIT 1',
+        ).get(owner.session_id) as { state: string } | undefined : undefined;
+        const riskDb = openRetailOpsDatabase(path.join(fixtureRoot, 'data', 'retailops', 'retailops.sqlite'));
+        try {
+          const status = new SqliteDraftRevisionRepository(riskDb).getCurrentStatus(draftId, 1);
+          return status === 'AWAITING_MANAGER' && input?.state === 'failed';
+        } finally {
+          riskDb.close();
+        }
+      } finally {
+        messagesDb.close();
+      }
+    }, 20_000);
   } catch (error) {
     throw new Error(String(error) + '; modelRequests=' + requests.length
       + '; providerErrors=' + JSON.stringify(providerErrors)
       + '; handoffs=' + JSON.stringify(lastHandoffs)
       + '; service=' + serviceOutput.slice(-2500));
   }
+  providerFailureAt = null;
 
   expect(requests).toHaveLength(8);
   expect(providerErrors).toEqual([]);
@@ -532,6 +554,16 @@ test('risk-review Handoff reads a completed blocked source without resuming it a
     expect(receipt.modelOpinion.authority).toBe('NON_AUTHORITATIVE');
     const sourceState = new Database(path.join(fixtureRoot, 'data', 'db', 'messages.db'));
     try {
+      const completedAfterReview = (lastHandoffs as any[]).find((handoff) => handoff.target_bot_id === profile.profile.id);
+      expect(completedAfterReview?.state).not.toBe('completed');
+      const reviewerSession = sourceState.prepare('SELECT session_id FROM bot_handoff_session_origins WHERE handoff_id=?')
+        .get(completedAfterReview.id) as { session_id: string };
+      const failedProductInput = sourceState.prepare(
+        'SELECT state FROM product_session_inputs WHERE session_id=? ORDER BY created_at DESC LIMIT 1',
+      ).get(reviewerSession.session_id);
+      expect(failedProductInput).toEqual({ state: 'failed' });
+      // The native structured receipt remains authoritative even though the
+      // later natural-language generation did not produce a completed answer.
       expect(sourceState.prepare('SELECT state FROM product_session_runtimes WHERE session_id=?')
         .get(sourceSessionId)).toEqual({ state: 'blocked' });
     } finally {
@@ -582,10 +614,10 @@ test('risk-review Handoff reads a completed blocked source without resuming it a
     secondDatabase.close();
   }
 
-  providerFailureAt = requests.length + 1;
-  const failedHandoff = await call('/api/bot-groups/' + groupId + '/messages', 'POST', {
+  // This Handoff ends normally with text but no structured review receipt.
+  const noReceiptHandoff = await call('/api/bot-groups/' + groupId + '/messages', 'POST', {
     content: [
-      'Review the frozen synthetic proposal; a controlled Provider outage will interrupt this run.',
+      'Review the frozen synthetic proposal; return text without invoking a review tool.',
       'RETAILOPS_RISK_REVIEW_TARGET ' + JSON.stringify({
         draftId: secondDraftId,
         revision: secondRevision.revision,
@@ -594,16 +626,34 @@ test('risk-review Handoff reads a completed blocked source without resuming it a
     ].join('\n'),
     mentions: [profile.profile.id],
   });
-  expect(failedHandoff.status).toBe(202);
-  await failedHandoff.body?.cancel();
+  expect(noReceiptHandoff.status).toBe(202);
+  await noReceiptHandoff.body?.cancel();
 
+  let noReceiptHandoffs: any[] = [];
   try {
-    await waitFor(() => {
-      const database = openRetailOpsDatabase(retailOpsFile);
+    await waitFor(async () => {
+      const group = await (await call('/api/bot-groups/' + groupId)).json() as any;
+      noReceiptHandoffs = group.handoffs ?? [];
+      const messagesDb = new Database(path.join(fixtureRoot, 'data', 'db', 'messages.db'));
       try {
-        return new SqliteDraftRevisionRepository(database).getCurrentStatus(secondDraftId, 1) === 'RISK_FAILED';
+        const handoff = messagesDb.prepare(
+          'SELECT id,session_id,state FROM bot_group_handoffs WHERE target_bot_id=? AND payload LIKE ? ORDER BY created_at DESC LIMIT 1',
+        ).get(profile.profile.id, '%' + secondDraftId + '%') as { id: string; session_id: string; state: string } | undefined;
+        if (!handoff || handoff.state !== 'completed') return false;
+        const owner = messagesDb.prepare('SELECT session_id FROM bot_handoff_session_origins WHERE handoff_id=?')
+          .get(handoff.id) as { session_id: string } | undefined;
+        const input = owner ? messagesDb.prepare(
+          'SELECT state FROM product_session_inputs WHERE session_id=? ORDER BY created_at DESC LIMIT 1',
+        ).get(owner.session_id) as { state: string } | undefined : undefined;
+        const database = openRetailOpsDatabase(retailOpsFile);
+        try {
+          return new SqliteDraftRevisionRepository(database).getCurrentStatus(secondDraftId, 1) === 'RISK_FAILED'
+            && input?.state === 'completed';
+        } finally {
+          database.close();
+        }
       } finally {
-        database.close();
+        messagesDb.close();
       }
     }, 20_000);
   } catch (error) {
@@ -615,26 +665,46 @@ test('risk-review Handoff reads a completed blocked source without resuming it a
     throw new Error(String(error) + '; requests=' + requests.length + '; handoffs=' + JSON.stringify(handoffSummary)
       + '; providerErrors=' + JSON.stringify(providerErrors) + '; service=' + serviceOutput.slice(-2600));
   }
-  const failedDatabase = openRetailOpsDatabase(retailOpsFile);
+  const noReceiptDatabase = openRetailOpsDatabase(retailOpsFile);
   try {
-    const repository = new SqliteDraftRevisionRepository(failedDatabase);
+    const repository = new SqliteDraftRevisionRepository(noReceiptDatabase);
     expect(repository.getCurrentStatus(secondDraftId, 1)).toBe('RISK_FAILED');
     const receipt = repository.findRiskReviewByDraftRevision(secondDraftId, 1)!;
     expect(receipt).toMatchObject({
       decision: 'FAILED',
-      hardRules: { result: 'UNAVAILABLE', findingCodes: ['REVIEW_EXECUTION_FAILED'] },
+      hardRules: { result: 'UNAVAILABLE', findingCodes: ['REVIEW_RESPONSE_WITHOUT_RECEIPT'] },
       modelOpinion: { status: 'UNAVAILABLE' },
       reviewer: {
         productInputId: expect.any(String),
-        taskId: null,
+        taskId: expect.any(String),
       },
     });
     expect(receipt.trace.toolCallIds).toEqual([]);
-    expect(failedDatabase.prepare('SELECT status FROM operations WHERE draft_id=?').all(secondDraftId))
+    expect(noReceiptDatabase.prepare('SELECT status FROM operations WHERE draft_id=?').all(secondDraftId))
       .toEqual([{ status: 'PROPOSED' }]);
   } finally {
-    failedDatabase.close();
+    noReceiptDatabase.close();
   }
   expect(requests).toHaveLength(14);
   expect(providerErrors).toEqual([]);
+  const noReceiptMessages = new Database(path.join(fixtureRoot, 'data', 'db', 'messages.db'));
+  try {
+    const completedNoReceiptHandoff = noReceiptMessages.prepare(
+      'SELECT id,session_id,state FROM bot_group_handoffs WHERE target_bot_id=? AND payload LIKE ? ORDER BY created_at DESC LIMIT 1',
+    ).get(profile.profile.id, '%' + secondDraftId + '%') as { id: string; session_id: string; state: string } | undefined;
+    expect(completedNoReceiptHandoff?.state).toBe('completed');
+    const reviewerSession = noReceiptMessages.prepare(
+      'SELECT session_id FROM bot_handoff_session_origins WHERE handoff_id=?',
+    ).get(completedNoReceiptHandoff!.id) as { session_id: string };
+    const answer = noReceiptMessages.prepare(
+      'SELECT m.content FROM bot_group_handoffs h JOIN bot_group_messages m ON m.id=h.result_message_id WHERE h.id=?',
+    ).get(completedNoReceiptHandoff.id) as { content: string };
+    expect(answer.content).toContain('SYNTHETIC_REVIEW_NO_RECEIPT');
+    expect(answer.content).toContain('did not persist a valid review receipt');
+    expect(noReceiptMessages.prepare(
+      'SELECT state FROM product_session_inputs WHERE session_id=? ORDER BY created_at DESC LIMIT 1',
+    ).get(reviewerSession.session_id)).toEqual({ state: 'completed' });
+  } finally {
+    noReceiptMessages.close();
+  }
 }, 90_000);

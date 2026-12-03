@@ -113,8 +113,9 @@ test.each(['followUp', 'steer'] as const)(
       },
       fauxAssistantMessage('SECOND_DONE'),
     ]);
+    const runtimeDatabasePath = path.join(root, 'runtime.sqlite');
     adapter = await PiDurableRuntimeAdapter.open({
-      databasePath: path.join(root, 'runtime.sqlite'),
+      databasePath: runtimeDatabasePath,
       models,
       registry,
       authorizeConversationCreation: () => undefined,
@@ -252,6 +253,28 @@ test.each(['followUp', 'steer'] as const)(
       for (const generation of generations) {
         expect(generation.taskId).toBe(generation.generationTaskId);
         expect(generation.attempt).toBeGreaterThan(0);
+      }
+      if (mode === 'followUp') {
+        const callsBeforeRestart = faux.state.callCount;
+        await adapter.close();
+        adapter = await PiDurableRuntimeAdapter.open({
+          databasePath: runtimeDatabasePath,
+          models,
+          registry,
+          authorizeConversationCreation: () => undefined,
+          authorizeConversation: () => undefined,
+          recordInputRequest: () => undefined,
+        });
+        // A new isolated process can open the native durable store, but this
+        // current API deliberately refuses historical result reads without an
+        // active owner. Do not activate/resume the old Analyst to bypass it.
+        await expect(adapter.completedProductToolResults(
+          conversationId,
+          Number(first.id),
+          [toolCallIds[0]!],
+          () => undefined,
+        )).rejects.toThrow('require an active owner');
+        expect(faux.state.callCount).toBe(callsBeforeRestart);
       }
       console.info(
         'NATIVE_SOURCE_PROOF ' +
