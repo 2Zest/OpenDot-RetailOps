@@ -78,6 +78,14 @@ import {
   createRetailOpsReadTools,
   createRetailOpsValidationMarkdownSnapshot,
   createRetailOpsSubmitAnalysisDraftTool,
+  RISK_REVIEW_AGENT_PROFILE,
+  RETAILOPS_READ_RISK_REVIEW_DRAFT_TOOL,
+  RETAILOPS_SUBMIT_RISK_REVIEW_TOOL,
+  retailOpsRiskReviewReadInputSchema,
+  retailOpsRiskReviewSubmitInputSchema,
+  readFrozenDraftForReview,
+  reviewFrozenDraft,
+  recordUnavailableRiskReview,
   digestAnalysisData,
   ANALYSIS_AGENT_PROFILE,
   analysisToolNameSchema,
@@ -95,6 +103,7 @@ import {
   SqliteProductRepository,
   SqlitePublicHistoryRepository,
   type TrustedAnalysisToolResult,
+  type TrustedRiskReviewToolResult,
 } from '../../apps/retailops/dist/index.js';
 import {
   getAgent,
@@ -273,6 +282,7 @@ import {
 import { CloudError } from './cloud-wire.js';
 import {
   BotHandoffSuspended,
+  handoffDigest,
   botHandoffToolCapabilities,
   assertBotHandoffAuthority,
   assertBotHandoffSubmission,
@@ -287,6 +297,24 @@ import {
 const DURABLE_VALIDATION_CONFIG = durableValidationConfig(DATA_DIR);
 const RETAILOPS_VALIDATION_MODE = process.env.MINICLAW_RETAILOPS_VALIDATION_MODE;
 const RETAILOPS_ANALYSIS_CONFIG = retailOpsAnalysisConfig();
+function retailOpsRiskReviewProfileId(
+  env: NodeJS.ProcessEnv = process.env,
+  platform = process.platform,
+): string | undefined {
+  const mode = env.MINICLAW_RETAILOPS_RISK_REVIEW_MODE;
+  const profileId = env.MINICLAW_RETAILOPS_RISK_REVIEW_PROFILE_ID;
+  if (mode === undefined || mode === 'false') {
+    if (profileId !== undefined)
+      throw new Error('RetailOps risk-review profile requires explicit mode');
+    return undefined;
+  }
+  if (mode !== 'true' || platform !== 'linux'
+    || env.MINICLAW_DURABLE_RUNTIME?.trim().toLowerCase() !== 'true'
+    || !profileId || !/^[a-f0-9-]{36}$/iu.test(profileId))
+    throw new Error('RetailOps risk-review mode configuration rejected');
+  return profileId;
+}
+const RETAILOPS_RISK_REVIEW_PROFILE_ID = retailOpsRiskReviewProfileId();
 if (
   RETAILOPS_VALIDATION_MODE !== undefined &&
   RETAILOPS_VALIDATION_MODE !== 'false' &&
@@ -295,8 +323,55 @@ if (
   throw new Error('RetailOps validation mode configuration rejected');
 if (DURABLE_VALIDATION_CONFIG && RETAILOPS_VALIDATION_MODE === 'true'
   || DURABLE_VALIDATION_CONFIG && RETAILOPS_ANALYSIS_CONFIG
-  || RETAILOPS_VALIDATION_MODE === 'true' && RETAILOPS_ANALYSIS_CONFIG)
+  || RETAILOPS_VALIDATION_MODE === 'true' && RETAILOPS_ANALYSIS_CONFIG
+  || RETAILOPS_RISK_REVIEW_PROFILE_ID && (DURABLE_VALIDATION_CONFIG
+    || RETAILOPS_VALIDATION_MODE === 'true'))
   throw new Error('Durable validation modes are mutually exclusive');
+
+const RETAILOPS_RISK_REVIEW_CAPABILITIES = [
+  'retailops_read_risk_review_draft',
+  'retailops_submit_risk_review',
+] as const;
+
+type RetailOpsRiskReviewTarget = {
+  readonly draftId: string;
+  readonly revision: number;
+  readonly canonicalDigest: string;
+};
+
+function riskReviewTargetForHandoff(handoff: NonNullable<ReturnType<typeof handoffForProductSession>>): RetailOpsRiskReviewTarget {
+  let context: unknown;
+  try {
+    context = JSON.parse(handoff.payload);
+  } catch {
+    throw new Error('RETAILOPS_RISK_REVIEW_HANDOFF_PAYLOAD_INVALID');
+  }
+  if (handoffDigest(context) !== handoff.payload_digest || !context || typeof context !== 'object'
+    || Array.isArray(context))
+    throw new Error('RETAILOPS_RISK_REVIEW_HANDOFF_DIGEST_INVALID');
+  const envelope = context as Record<string, unknown>;
+  if (envelope.kind !== 'bot_group_request' || envelope.target_bot_id !== handoff.target_bot_id
+    || typeof envelope.content !== 'string')
+    throw new Error('RETAILOPS_RISK_REVIEW_HANDOFF_TARGET_INVALID');
+  const marker = 'RETAILOPS_RISK_REVIEW_TARGET ';
+  const lines = envelope.content.split(/\r?\n/u).filter((line) => line.startsWith(marker));
+  if (lines.length !== 1) throw new Error('RETAILOPS_RISK_REVIEW_TARGET_REQUIRED');
+  let target: unknown;
+  try {
+    target = JSON.parse(lines[0]!.slice(marker.length));
+  } catch {
+    throw new Error('RETAILOPS_RISK_REVIEW_TARGET_INVALID');
+  }
+  if (!target || typeof target !== 'object' || Array.isArray(target))
+    throw new Error('RETAILOPS_RISK_REVIEW_TARGET_INVALID');
+  const record = target as Record<string, unknown>;
+  if (Object.keys(record).sort().join(',') !== 'canonicalDigest,draftId,revision'
+    || typeof record.draftId !== 'string' || record.draftId.length < 1 || record.draftId.length > 128
+    || !Number.isSafeInteger(record.revision) || Number(record.revision) < 1
+    || typeof record.canonicalDigest !== 'string' || !/^sha256:[0-9a-f]{64}$/u.test(record.canonicalDigest))
+    throw new Error('RETAILOPS_RISK_REVIEW_TARGET_INVALID');
+  return { draftId: record.draftId, revision: Number(record.revision), canonicalDigest: record.canonicalDigest };
+}
 
 type RetailOpsReadDatabase = ReturnType<typeof openRetailOpsDatabase>;
 let retailOpsReadDatabase: RetailOpsReadDatabase | undefined;
@@ -314,6 +389,7 @@ function retailOpsValidationDisablesPrivateMemory(): boolean {
   return (
     DURABLE_VALIDATION_CONFIG !== undefined ||
     RETAILOPS_ANALYSIS_CONFIG !== undefined ||
+    RETAILOPS_RISK_REVIEW_PROFILE_ID !== undefined ||
     retailOpsValidationScope() !== undefined
   );
 }
@@ -594,6 +670,14 @@ function persistedAnalysisToolPayload(
   const payload = analysisRecord(decoded);
   if (!payload) throw new Error('RETAILOPS_ANALYSIS_NATIVE_RESULT_INVALID');
   return payload;
+}
+
+function equalRiskBinding(left: unknown, right: unknown): boolean {
+  try {
+    return digestAnalysisData(left) === digestAnalysisData(right);
+  } catch {
+    return false;
+  }
 }
 
 function activeRetailOpsAdmin(ownerId: string): boolean {
@@ -1410,8 +1494,22 @@ export class ProductRuntimeService {
   }
 
   authorize(sessionId: string, actorId?: string) {
+    return this.authorizeRuntimeSession(sessionId, actorId, false);
+  }
+
+  private authorizeCompletedResultSource(sessionId: string, ownerId: string) {
+    return this.authorizeRuntimeSession(sessionId, ownerId, true);
+  }
+
+  private authorizeRuntimeSession(
+    sessionId: string,
+    actorId: string | undefined,
+    allowBlockedCompletedRead: boolean,
+  ) {
     const runtime = requireProductRuntime(sessionId, actorId);
-    if (runtime.runtime_kind !== 'pi-durable' || runtime.state === 'blocked')
+    if (runtime.runtime_kind !== 'pi-durable'
+      || (runtime.state === 'blocked' && !allowBlockedCompletedRead)
+      || (allowBlockedCompletedRead && !['ready', 'blocked'].includes(runtime.state)))
       throw new ProductRuntimeConflict('Durable Session is blocked');
     const group = getRegisteredGroup(runtime.workspace_jid);
     const user = getUserById(runtime.owner_user_id);
@@ -1608,9 +1706,27 @@ export class ProductRuntimeService {
     const runtime = this.authorize(sessionId);
     const validationConfig = DURABLE_VALIDATION_CONFIG;
     const validationScope = retailOpsValidationScope();
-    const analysisConfig = RETAILOPS_ANALYSIS_CONFIG;
+    const configuredAnalysisConfig = RETAILOPS_ANALYSIS_CONFIG;
+    const sessionHandoff = handoffForProductSession(sessionId);
+    const riskReviewSession = !!RETAILOPS_RISK_REVIEW_PROFILE_ID
+      && sessionHandoff?.target_bot_id === RETAILOPS_RISK_REVIEW_PROFILE_ID;
+    // A delegated Reviewer has its own exact Handoff grant and must not inherit
+    // the originating Analyst Session's product scope, tools, or budget.
+    const analysisConfig = riskReviewSession ? undefined : configuredAnalysisConfig;
     const analysisScope = analysisConfig?.scope;
     const analysisScopes = analysisConfig?.scopes ?? [];
+    const riskReviewTarget = riskReviewSession && sessionHandoff
+      ? riskReviewTargetForHandoff(sessionHandoff)
+      : undefined;
+    if (riskReviewSession) {
+      if (!sessionHandoff || sessionHandoff.session_id !== sessionId
+        || sessionHandoff.runtime_kind !== 'node-durable' || sessionHandoff.goal_id !== null
+        || runtime.goal_id || validationConfig || validationScope)
+        throw new Error('RETAILOPS_RISK_REVIEW_SESSION_BINDING_REJECTED');
+      const capabilities = botHandoffToolCapabilities(sessionId) ?? [];
+      if ([...capabilities].sort().join(',') !== [...RETAILOPS_RISK_REVIEW_CAPABILITIES].sort().join(','))
+        throw new Error('RETAILOPS_RISK_REVIEW_GRANT_MISMATCH');
+    }
     if (analysisConfig && validationScope)
       throw new Error('RetailOps validation modes are mutually exclusive');
     if (validationConfig && validationScope)
@@ -1626,6 +1742,7 @@ export class ProductRuntimeService {
         'Durable validation excludes Goal, Group and Handoff Sessions',
       );
     if (
+      !riskReviewSession &&
       (validationScope || analysisScope) &&
       (runtime.goal_id ||
         memberSessionLease(sessionId) ||
@@ -1635,7 +1752,18 @@ export class ProductRuntimeService {
       throw new Error('RetailOps validation requires a standalone Session');
     const authorize = (tool?: string) => {
       if (validationConfig && tool) assertDurableValidationTool(tool);
-      if (analysisConfig && tool) assertRetailOpsAnalysisTool(tool);
+      if (analysisConfig && tool && !riskReviewSession) assertRetailOpsAnalysisTool(tool);
+      if (riskReviewSession) {
+        if (tool && !RETAILOPS_RISK_REVIEW_CAPABILITIES.includes(tool as typeof RETAILOPS_RISK_REVIEW_CAPABILITIES[number]))
+          throw new Error('RETAILOPS_RISK_REVIEW_TOOL_DENIED');
+        const active = assertBotHandoffAuthority(sessionId, { execute: true, tool });
+        const capabilities = botHandoffToolCapabilities(sessionId) ?? [];
+        if (!sessionHandoff || !active || active.id !== sessionHandoff.id
+          || active.session_id !== sessionId || active.target_bot_id !== RETAILOPS_RISK_REVIEW_PROFILE_ID
+          || active.runtime_kind !== 'node-durable'
+          || [...capabilities].sort().join(',') !== [...RETAILOPS_RISK_REVIEW_CAPABILITIES].sort().join(','))
+          throw new Error('RETAILOPS_RISK_REVIEW_GRANT_REVOKED_OR_CHANGED');
+      }
       this.assertNodeOwnership(sessionId);
       assertBotHandoffAuthority(sessionId, { execute: true, tool });
       this.authorize(sessionId);
@@ -1759,9 +1887,11 @@ export class ProductRuntimeService {
       },
       deviceImages,
     );
-    const instructions = analysisScope
-      ? baseInstructions + '\n\n' + ANALYSIS_AGENT_PROFILE.instructions
-      : baseInstructions;
+    const instructions = riskReviewSession
+      ? baseInstructions + '\n\n' + RISK_REVIEW_AGENT_PROFILE.instructions
+      : analysisScope
+        ? baseInstructions + '\n\n' + ANALYSIS_AGENT_PROFILE.instructions
+        : baseInstructions;
     if (validationScope)
       assertRetailOpsValidationProvider(
         validationScope,
@@ -2501,6 +2631,248 @@ export class ProductRuntimeService {
       return [...registeredReads, submitRegistration];
     })();
 
+    const retailOpsRiskReviewTools = riskReviewSession && riskReviewTarget
+      ? (() => {
+          if (!sessionHandoff || !activeRetailOpsAdmin(runtime.owner_user_id))
+            throw new Error('RETAILOPS_RISK_REVIEW_OWNER_AUTHORITY_REQUIRED');
+          const database = retailOpsReadDb();
+          const repositories = {
+            drafts: new SqliteDraftRepository(database),
+            products: new SqliteProductRepository(database),
+            batches: new SqliteBatchRepository(database),
+            operations: new SqliteOperationRepository(database),
+            evidence: new SqliteEvidenceRepository(database),
+            policies: new SqlitePolicyRepository(database),
+          };
+          const revisions = new SqliteDraftRevisionRepository(database);
+          const sources = repositories;
+          const makeDependencies = (
+            trustedResults: ReadonlyMap<string, TrustedRiskReviewToolResult>,
+            verify: () => void,
+          ) => ({
+            sources,
+            revisions,
+            trustedResults,
+            asOf: () => ({ basis: 'INSTANT' as const, value: new Date().toISOString() }),
+            authorize: verify,
+            transaction: <T>(action: () => T extends PromiseLike<unknown> ? never : T) =>
+              withRetailOpsTransaction(database, action),
+          });
+          const reviewerTaskBinding = async (
+            api: { conversationId: ConversationId; taskId: number },
+            tool: typeof RETAILOPS_READ_RISK_REVIEW_DRAFT_TOOL | typeof RETAILOPS_SUBMIT_RISK_REVIEW_TOOL,
+          ) => {
+            const source = await adapter.productToolSource(api.conversationId, api.taskId);
+            const binding = retailOpsAnalysisTaskBinding(source);
+            const handoff = assertBotHandoffAuthority(sessionId, { execute: true, tool });
+            if (!handoff || handoff.id !== sessionHandoff.id || handoff.session_id !== sessionId
+              || handoff.target_bot_id !== RETAILOPS_RISK_REVIEW_PROFILE_ID
+              || handoff.submission_id !== binding.submissionId)
+              throw new Error('RETAILOPS_RISK_REVIEW_NATIVE_HANDOFF_SUBMISSION_MISMATCH');
+            const productInput = listProductInputs(sessionId).find((item) => item.submission_id === binding.submissionId);
+            if (!productInput) throw new Error('RETAILOPS_RISK_REVIEW_PRODUCT_INPUT_BINDING_MISSING');
+            return { ...binding, productInputId: productInput.id };
+          };
+          const loadTrustedResults = async (verify: () => void): Promise<ReadonlyMap<string, TrustedRiskReviewToolResult>> => {
+            const frozen = revisions.findRevisionByDraftIdAndNumber(
+              riskReviewTarget.draftId,
+              riskReviewTarget.revision,
+            );
+            if (!frozen || frozen.canonicalDigest !== riskReviewTarget.canonicalDigest
+              || frozen.content.analysisDecision === undefined)
+              throw new Error('RETAILOPS_RISK_REVIEW_FROZEN_TARGET_INVALID');
+            const bindings = frozen.content.analysisDecision.evidenceBindings;
+            if (bindings.length < 1 || bindings.length > 32
+              || bindings.some((item) => item.sessionId !== bindings[0]!.sessionId
+                || item.submissionId !== bindings[0]!.submissionId
+                || item.taskId !== bindings[0]!.taskId)
+              || new Set(bindings.map((item) => item.toolCallId)).size !== bindings.length)
+              throw new Error('RETAILOPS_RISK_REVIEW_SOURCE_BINDINGS_INVALID');
+            const sourceSessionId = bindings[0]!.sessionId;
+            const sourceRuntime = this.authorizeCompletedResultSource(sourceSessionId, sessionHandoff.owner_user_id);
+            const sourceIsStandalone = !groupSessionOrigin(sourceSessionId)
+              && !handoffForProductSession(sourceSessionId)
+              && !memberSessionLease(sourceSessionId)
+              && !isGoalProductSession(sourceSessionId);
+            if (sourceSessionId === sessionId || !sourceIsStandalone
+              || sourceRuntime.owner_user_id !== sessionHandoff.owner_user_id
+              || sourceRuntime.runtime_kind !== 'pi-durable'
+              || sourceRuntime.goal_id !== null
+              || sourceRuntime.conversation_id === null
+              || !['ready', 'blocked'].includes(sourceRuntime.state))
+              throw new Error('RETAILOPS_RISK_REVIEW_SOURCE_OWNER_MISMATCH');
+            // Deliberately do not call owner(sourceSessionId): opening it could resume an unrelated task.
+            const sourceOwnerPromise = this.owners.get(sourceSessionId);
+            if (!sourceOwnerPromise) throw new Error('RETAILOPS_RISK_REVIEW_SOURCE_SESSION_NOT_ACTIVE');
+            const sourceOwner = await sourceOwnerPromise;
+            if (sourceOwner.closing || sourceOwner.conversationId !== sourceRuntime.conversation_id)
+              throw new Error('RETAILOPS_RISK_REVIEW_SOURCE_SESSION_CLOSING');
+            const submissionId = bindings[0]!.submissionId;
+            const authorizeCompletedSourceRead = () => {
+              verify();
+              const currentHandoff = assertBotHandoffAuthority(sessionId, {
+                execute: true,
+                tool: RETAILOPS_READ_RISK_REVIEW_DRAFT_TOOL,
+              });
+              const currentSource = this.authorizeCompletedResultSource(sourceSessionId, sessionHandoff.owner_user_id);
+              const currentInput = listProductInputs(sourceSessionId).find(
+                (input) => input.submission_id === submissionId,
+              );
+              const currentRevision = revisions.findRevisionByDraftIdAndNumber(
+                riskReviewTarget.draftId,
+                riskReviewTarget.revision,
+              );
+              if (!currentHandoff || currentHandoff.id !== sessionHandoff.id
+                || currentHandoff.session_id !== sessionId
+                || currentHandoff.owner_user_id !== sessionHandoff.owner_user_id
+                || currentHandoff.target_bot_id !== RETAILOPS_RISK_REVIEW_PROFILE_ID
+                || currentSource.owner_user_id !== sessionHandoff.owner_user_id
+                || currentSource.runtime_kind !== 'pi-durable'
+                || currentSource.conversation_id !== sourceOwner.conversationId
+                || !['ready', 'blocked'].includes(currentSource.state)
+                || currentSource.goal_id !== null
+                || groupSessionOrigin(sourceSessionId)
+                || handoffForProductSession(sourceSessionId)
+                || memberSessionLease(sourceSessionId)
+                || isGoalProductSession(sourceSessionId)
+                || !currentInput || currentInput.state !== 'completed'
+                || currentInput.submission_id !== submissionId
+                || !currentRevision
+                || currentRevision.canonicalDigest !== riskReviewTarget.canonicalDigest
+                || !equalRiskBinding(currentRevision.content.analysisDecision?.evidenceBindings, bindings)
+                || this.owners.get(sourceSessionId) !== sourceOwnerPromise
+                || sourceOwner.closing)
+                throw new Error('RETAILOPS_RISK_REVIEW_COMPLETED_SOURCE_AUTHORITY_CHANGED');
+            };
+            const records = await sourceOwner.adapter.completedProductToolResults(
+              sourceOwner.conversationId,
+              submissionId,
+              bindings.map((item) => item.toolCallId),
+              authorizeCompletedSourceRead,
+            );
+            if (records.length !== bindings.length)
+              throw new Error('RETAILOPS_RISK_REVIEW_SOURCE_RESULT_SET_INCOMPLETE');
+            const expectedByCallId = new Map(bindings.map((item) => [item.toolCallId, item]));
+            const trusted = new Map<string, TrustedRiskReviewToolResult>();
+            for (const record of records) {
+              const expected = expectedByCallId.get(record.callId);
+              const payload = persistedAnalysisToolPayload(record.details, record.outputText);
+              const parsedBinding = analysisToolResultBindingSchema.safeParse(payload.analysisResultBinding);
+              const parsedName = analysisToolNameSchema.safeParse(record.toolName);
+              if (!expected || !parsedBinding.success || !parsedName.success
+                || parsedName.data !== record.toolName
+                || record.conversationId !== sourceOwner.conversationId
+                || parsedBinding.data.toolCallId !== record.callId
+                || parsedBinding.data.toolName !== record.toolName
+                || parsedBinding.data.sessionId !== sourceSessionId
+                || parsedBinding.data.submissionId !== bindings[0]!.submissionId
+                || parsedBinding.data.taskId !== bindings[0]!.taskId
+                || parsedBinding.data.generationTaskId !== record.generationTaskId
+                || parsedBinding.data.toolTaskId !== record.toolTaskId
+                || parsedBinding.data.resultRef !== expected.resultRef
+                || !equalRiskBinding(parsedBinding.data, expected)
+                || digestAnalysisData(record.arguments) !== expected.argumentsDigest
+                || payload.analysisResultRef !== expected.resultRef
+                || payload.analysisDataDigest !== expected.resultDigest)
+                throw new Error('RETAILOPS_RISK_REVIEW_NATIVE_RESULT_BINDING_MISMATCH');
+              const result = { ...payload };
+              delete result.analysisResultBinding;
+              delete result.analysisResultRef;
+              delete result.analysisDataDigest;
+              if (digestAnalysisData(result) !== expected.resultDigest
+                || result.status !== retailOpsReadSuccessStatusFor(parsedName.data))
+                throw new Error('RETAILOPS_RISK_REVIEW_NATIVE_RESULT_DIGEST_MISMATCH');
+              trusted.set(expected.resultRef, {
+                binding: parsedBinding.data,
+                arguments: record.arguments,
+                argumentsDigest: expected.argumentsDigest,
+                result,
+              });
+            }
+            if (trusted.size !== bindings.length) throw new Error('RETAILOPS_RISK_REVIEW_SOURCE_RESULT_SET_INCOMPLETE');
+            return trusted;
+          };
+          const readRegistration = defineTool({
+            name: RETAILOPS_READ_RISK_REVIEW_DRAFT_TOOL,
+            description: 'Read the single host-authorized frozen RetailOps DraftRevision and its bound native evidence.',
+            parameters: retailOpsRiskReviewReadInputSchema,
+            replay: 'safe',
+            async execute(args, api) {
+              const verifyTool = await authorizeTool(RETAILOPS_READ_RISK_REVIEW_DRAFT_TOOL, api);
+              verifyTool();
+              await reviewerTaskBinding(api, RETAILOPS_READ_RISK_REVIEW_DRAFT_TOOL);
+              const trustedResults = await loadTrustedResults(verifyTool);
+              verifyTool();
+              const dossier = readFrozenDraftForReview(
+                riskReviewTarget,
+                makeDependencies(trustedResults, verifyTool),
+              );
+              verifyTool();
+              return { output: [{ type: 'text' as const, text: JSON.stringify({
+                kind: 'RETAILOPS_RISK_REVIEW_READ_READY',
+                draftId: riskReviewTarget.draftId,
+                revision: riskReviewTarget.revision,
+                canonicalDigest: riskReviewTarget.canonicalDigest,
+                sessionId,
+                handoffId: sessionHandoff.id,
+                dossier,
+              }) }] };
+            },
+          });
+          const submitRegistration = defineTool({
+            name: RETAILOPS_SUBMIT_RISK_REVIEW_TOOL,
+            description: 'Persist a non-authoritative risk opinion for the fixed DraftRevision; it cannot approve or execute anything.',
+            parameters: retailOpsRiskReviewSubmitInputSchema,
+            replay: 'safe',
+            async execute(args, api) {
+              const verifyTool = await authorizeTool(RETAILOPS_SUBMIT_RISK_REVIEW_TOOL, api);
+              verifyTool();
+              const binding = await reviewerTaskBinding(api, RETAILOPS_SUBMIT_RISK_REVIEW_TOOL);
+              const priorResults = await adapter.productToolResults(api.conversationId, api.taskId);
+              const readCalls: string[] = [];
+              for (const prior of priorResults) {
+                if (prior.toolName !== RETAILOPS_READ_RISK_REVIEW_DRAFT_TOOL) continue;
+                const result = persistedAnalysisToolPayload(prior.details, prior.outputText);
+                if (result.kind === 'RETAILOPS_RISK_REVIEW_READ_READY'
+                  && result.draftId === riskReviewTarget.draftId
+                  && result.revision === riskReviewTarget.revision
+                  && result.canonicalDigest === riskReviewTarget.canonicalDigest
+                  && result.sessionId === sessionId && result.handoffId === sessionHandoff.id)
+                  readCalls.push(prior.callId);
+              }
+              if (readCalls.length === 0) throw new Error('RETAILOPS_RISK_REVIEW_READ_RESULT_REQUIRED');
+              const trustedResults = await loadTrustedResults(verifyTool);
+              verifyTool();
+              const input = retailOpsRiskReviewSubmitInputSchema.parse(args);
+              const result = reviewFrozenDraft({
+                ...riskReviewTarget,
+                reviewer: {
+                  profileId: RETAILOPS_RISK_REVIEW_PROFILE_ID!,
+                  sessionId,
+                  handoffId: sessionHandoff.id,
+                  submissionId: binding.submissionId,
+                  taskId: binding.taskId,
+                  productInputId: binding.productInputId,
+                },
+                ...input,
+                reviewerToolCallIds: [...readCalls, api.callId],
+              }, makeDependencies(trustedResults, verifyTool));
+              verifyTool();
+              return { output: [{ type: 'text' as const, text: JSON.stringify({
+                kind: 'RETAILOPS_RISK_REVIEW_RECORDED',
+                draftId: result.receipt.draftId,
+                revision: result.receipt.revision,
+                canonicalDigest: result.receipt.canonicalDigest,
+                decision: result.receipt.decision,
+                hardRules: result.receipt.hardRules,
+                currentStatus: result.currentStatus,
+              }) }] };
+            },
+          });
+          return [readRegistration, submitRegistration];
+        })()
+      : [];
+
     const productTools = [
       read,
       artifact,
@@ -2508,8 +2880,10 @@ export class ProductRuntimeService {
       devices,
       deviceRead,
       ...retailOpsTools,
+      ...retailOpsRiskReviewTools,
     ];
     const selectBaseTools = () => {
+      if (riskReviewSession) return retailOpsRiskReviewTools;
       if (validationConfig) return [read];
       if (validationScope || analysisScope) return retailOpsTools;
       const capabilities = memberSessionLease(sessionId)
@@ -2523,7 +2897,7 @@ export class ProductRuntimeService {
     };
     const baseTools = selectBaseTools();
     const peerTools =
-      !validationConfig && !analysisScope && groupSessionOrigin(sessionId)
+      !riskReviewSession && !validationConfig && !analysisScope && groupSessionOrigin(sessionId)
         ? [askGroup, readGroup]
         : [];
     const tools = memberSessionLease(sessionId)
@@ -2534,8 +2908,10 @@ export class ProductRuntimeService {
       name: 'miniclaw-product-session',
       // Definition availability is not permission: Group tools are selected
       // from the active immutable grant per lease and reauthorized on execute.
-      tools: validationConfig
-        ? baseTools
+      tools: riskReviewSession
+        ? retailOpsRiskReviewTools
+        : validationConfig
+          ? baseTools
         : groupSessionOrigin(sessionId)
           ? [...productTools, ...peerTools]
           : baseTools,
@@ -3408,9 +3784,132 @@ export class ProductRuntimeService {
     const failure = result.completed
       ? null
       : classifyDurableFailure(result.reason, result.reasonDetail);
-    const projectedAnswer =
+    const riskReviewHandoff = handoffForProductSession(input.session_id);
+    const isRiskReviewHandoff = !!RETAILOPS_RISK_REVIEW_PROFILE_ID
+      && riskReviewHandoff?.target_bot_id === RETAILOPS_RISK_REVIEW_PROFILE_ID;
+    let riskReviewStatusNote: string | undefined;
+    if (isRiskReviewHandoff && riskReviewHandoff && id > 0) {
+      try {
+        const target = riskReviewTargetForHandoff(riskReviewHandoff);
+        const currentHandoff = handoffForProductSession(input.session_id);
+        if (!target || !currentHandoff || currentHandoff.id !== riskReviewHandoff.id
+          || currentHandoff.session_id !== input.session_id
+          || currentHandoff.target_bot_id !== RETAILOPS_RISK_REVIEW_PROFILE_ID
+          || currentHandoff.submission_id !== id)
+          throw new Error('RETAILOPS_RISK_REVIEW_FAILURE_TARGET_MISMATCH');
+
+        const database = retailOpsReadDb();
+        const repositories = {
+          drafts: new SqliteDraftRepository(database),
+          products: new SqliteProductRepository(database),
+          batches: new SqliteBatchRepository(database),
+          operations: new SqliteOperationRepository(database),
+          evidence: new SqliteEvidenceRepository(database),
+          policies: new SqlitePolicyRepository(database),
+        };
+        const revisions = new SqliteDraftRevisionRepository(database);
+        const revision = revisions.findRevisionByDraftIdAndNumber(target.draftId, target.revision);
+        const latest = revisions.findLatestRevision(target.draftId);
+        const priorReceipt = revisions.findRiskReviewByDraftRevision(target.draftId, target.revision);
+        const observedTaskId = Number.isSafeInteger(result.taskId) && Number(result.taskId) > 0
+          ? String(result.taskId)
+          : null;
+        const currentStatus = revisions.getCurrentStatus(target.draftId, target.revision);
+        const priorStatus = priorReceipt?.decision === 'PASS' ? 'AWAITING_MANAGER'
+          : priorReceipt?.decision === 'REJECTED' ? 'RISK_REJECTED'
+            : priorReceipt?.decision === 'FAILED' ? 'RISK_FAILED'
+              : priorReceipt?.decision === 'TIMEOUT' ? 'RISK_TIMEOUT'
+                : priorReceipt?.decision === 'NOT_APPLICABLE' ? 'DRAFTED' : undefined;
+        const priorDisposition = revision?.content.analysisDecision?.disposition;
+        const priorReceiptBound = !!priorReceipt && !!revision && !!latest
+          && revision.canonicalDigest === target.canonicalDigest
+          && latest.revision === target.revision && latest.canonicalDigest === target.canonicalDigest
+          && priorReceipt.draftId === target.draftId
+          && priorReceipt.revision === target.revision
+          && priorReceipt.canonicalDigest === target.canonicalDigest
+          && priorReceipt.reviewer.profileId === RETAILOPS_RISK_REVIEW_PROFILE_ID
+          && priorReceipt.reviewer.sessionId === input.session_id
+          && priorReceipt.reviewer.handoffId === currentHandoff.id
+          && priorReceipt.reviewer.submissionId === id
+          && priorReceipt.reviewer.productInputId === input.id
+          && (observedTaskId === null || priorReceipt.reviewer.taskId === observedTaskId)
+          && priorStatus === currentStatus
+          && (priorReceipt.decision !== 'NOT_APPLICABLE' || priorDisposition === 'NO_ACTION')
+          && (priorReceipt.decision === 'NOT_APPLICABLE' || priorDisposition === 'ACTION_PROPOSED');
+
+        if (priorReceiptBound && priorReceipt) {
+          const completedReview = ['PASS', 'REJECTED', 'NOT_APPLICABLE'].includes(priorReceipt.decision);
+          riskReviewStatusNote = result.completed
+            ? completedReview
+              ? '[Host risk status] Verified receipt for this Handoff: ' + priorReceipt.decision + '; Draft status is ' + currentStatus + '. This is not approval or execution.'
+              : '[Host risk status] Handoff ended, but the risk receipt is ' + priorReceipt.decision + '; risk review is not successful. Draft status is ' + currentStatus + '.'
+            : completedReview
+              ? '[Host risk status] The Handoff final natural-language response did not complete, but its risk receipt ' + priorReceipt.decision + ' was persisted. Draft status remains ' + currentStatus + '; the receipt is authoritative.'
+              : '[Host risk status] Handoff execution failed; its ' + priorReceipt.decision + ' blocking receipt is retained. Draft status is ' + currentStatus + '.';
+        } else if (priorReceipt) {
+          riskReviewStatusNote = '[Host risk status] An existing receipt could not be bound to this Handoff. This is not a successful risk review; Draft status was not changed (' + (currentStatus ?? 'UNKNOWN') + ').';
+          logger.error({
+            sessionId: input.session_id,
+            inputId: input.id,
+            code: 'RETAILOPS_RISK_REVIEW_RECEIPT_BINDING_MISMATCH',
+          }, 'Risk review Handoff did not match the persisted receipt');
+        } else {
+          const decision = result.reason === 'timeout' || result.reason === 'stalled' ? 'TIMEOUT' : 'FAILED';
+          const recorded = recordUnavailableRiskReview({
+            ...target,
+            reviewer: {
+              profileId: RETAILOPS_RISK_REVIEW_PROFILE_ID,
+              sessionId: input.session_id,
+              handoffId: currentHandoff.id,
+              submissionId: id,
+              taskId: observedTaskId,
+              productInputId: input.id,
+            },
+            decision,
+            ...(result.completed ? { reason: 'COMPLETED_WITHOUT_RECEIPT' as const }
+              : decision === 'TIMEOUT' ? { reason: 'TIMEOUT' as const }
+                : { reason: 'EXECUTION_FAILED' as const }),
+          }, {
+            sources: repositories,
+            revisions,
+            trustedResults: new Map(),
+            asOf: () => ({ basis: 'INSTANT' as const, value: new Date().toISOString() }),
+            authorize: () => {
+              this.authorize(input.session_id);
+              const current = handoffForProductSession(input.session_id);
+              if (!current || current.id !== riskReviewHandoff.id || current.submission_id !== id
+                || current.target_bot_id !== RETAILOPS_RISK_REVIEW_PROFILE_ID)
+                throw new Error('RETAILOPS_RISK_REVIEW_FAILURE_AUTHORITY_CHANGED');
+            },
+            transaction: <T>(action: () => T extends PromiseLike<unknown> ? never : T) =>
+              withRetailOpsTransaction(database, action),
+          });
+          riskReviewStatusNote = result.completed
+            ? '[Host risk status] Reviewer Handoff ended normally but did not persist a valid review receipt. The host recorded FAILED; Draft status is ' + recorded.currentStatus + '. The original model reply is preserved above; this is not a successful business review.'
+            : '[Host risk status] Reviewer Handoff did not complete; the host recorded ' + recorded.receipt.decision + '; Draft status is ' + recorded.currentStatus + '.';
+          logger.warn({
+            sessionId: input.session_id,
+            inputId: input.id,
+            decision: recorded.receipt.decision,
+            taskId: recorded.receipt.reviewer.taskId,
+            currentStatus: recorded.currentStatus,
+            completedWithoutReceipt: result.completed,
+          }, 'RetailOps risk review ended without a successful structured review receipt');
+        }
+      } catch (error) {
+        riskReviewStatusNote = '[Host risk status] Unable to verify a valid Reviewer receipt; this result is not reported as a successful business review.';
+        logger.error({
+          sessionId: input.session_id,
+          inputId: input.id,
+          code: 'RETAILOPS_RISK_REVIEW_TERMINAL_RECEIPT_NOT_COMMITTED',
+          errorClass: error instanceof Error ? error.name : 'UnknownError',
+        }, 'Unable to verify or persist the RetailOps risk review terminal receipt');
+      }
+    }
+    const projectedBase =
       result.completed &&
       RETAILOPS_ANALYSIS_CONFIG &&
+      !isRiskReviewHandoff &&
       Number.isSafeInteger(id) && id > 0
         ? appendRetailOpsAnalysisDraftReceipt(
             result.text,
@@ -3418,6 +3917,9 @@ export class ProductRuntimeService {
             id,
           )
         : result.text;
+    const projectedAnswer = riskReviewStatusNote
+      ? [projectedBase, riskReviewStatusNote].filter(Boolean).join('\n\n')
+      : projectedBase;
     let projected:
       | {
           id: string;
@@ -3448,7 +3950,7 @@ export class ProductRuntimeService {
             input,
             result.answerEntryId,
             result.taskId,
-            result.text,
+            riskReviewStatusNote ? projectedAnswer : result.text,
             { traceId: result.traceId },
           );
         if (answer && !answer.project) return;
@@ -3459,7 +3961,10 @@ export class ProductRuntimeService {
           sender_name: 'MiniClaw',
           content: result.completed
             ? projectedAnswer
-            : durableIncompleteAnswer(result.reason, result.reasonDetail),
+            : [
+                durableIncompleteAnswer(result.reason, result.reasonDetail),
+                riskReviewStatusNote,
+              ].filter(Boolean).join('\n\n'),
           timestamp,
           is_from_me: true,
         };

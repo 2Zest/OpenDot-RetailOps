@@ -6,6 +6,7 @@ import { productSchema } from '../product/product.js';
 import { contractVersionSchema, opaqueReferenceSchema, quantitySchema } from '../shared/primitives.js';
 import { draftStatusSchema } from './draft.js';
 import { analysisDecisionSchema } from './analysis-decision.js';
+import { riskReviewReceiptSchema } from './risk-review.js';
 
 export const DRAFT_REVISION_CANONICALIZATION_VERSION = 'retail-draft-canonical-json-v1' as const;
 
@@ -186,6 +187,17 @@ export const draftRevisionTraceSchema = z.object({
   toolCallIds: z.array(opaqueReferenceSchema),
 }).strict();
 
+export const draftRevisionStatusTraceSchema = z.object({
+  taskId: opaqueReferenceSchema.nullable(),
+  sessionId: opaqueReferenceSchema.optional(),
+  agentRunId: opaqueReferenceSchema.optional(),
+  productInputId: opaqueReferenceSchema.optional(),
+  toolCallIds: z.array(opaqueReferenceSchema),
+}).strict().superRefine((trace, context) => {
+  if (trace.taskId === null && !trace.productInputId)
+    context.addIssue({ code: 'custom', path: ['productInputId'], message: 'A missing native Task must be explicitly bound to its Product Input attempt' });
+});
+
 const draftRevisionBaseSchema = z.object({
   kind: z.literal('DRAFT_REVISION_CREATED'),
   contractVersion: contractVersionSchema,
@@ -256,13 +268,23 @@ export const draftRevisionStatusEventSchema = z.object({
   fromStatus: draftStatusSchema,
   toStatus: draftStatusSchema,
   eventId: opaqueReferenceSchema,
-  trace: draftRevisionTraceSchema,
-}).strict();
+  riskReviewEventId: opaqueReferenceSchema.optional(),
+  trace: draftRevisionStatusTraceSchema,
+}).strict().superRefine((event, context) => {
+  const riskTerminal = ['AWAITING_MANAGER', 'RISK_REJECTED', 'RISK_FAILED', 'RISK_TIMEOUT'].includes(event.toStatus);
+  if (riskTerminal !== (event.riskReviewEventId !== undefined)) {
+    context.addIssue({ code: 'custom', path: ['riskReviewEventId'], message: 'Risk terminal transitions require a persisted review event reference' });
+  }
+});
 
 export type DraftRevisionStatusEvent = z.infer<typeof draftRevisionStatusEventSchema>;
+
+export const draftRiskReviewEventSchema = riskReviewReceiptSchema;
+export type DraftRiskReviewEvent = z.infer<typeof draftRiskReviewEventSchema>;
 
 export const draftRevisionEventSchema = z.discriminatedUnion('kind', [
   draftRevisionSchema,
   draftRevisionStatusEventSchema,
+  draftRiskReviewEventSchema,
 ]);
 export type DraftRevisionEvent = z.infer<typeof draftRevisionEventSchema>;

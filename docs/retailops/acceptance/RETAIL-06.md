@@ -402,10 +402,10 @@ RETAIL-06 继续 IN_PROGRESS，不标记 DONE，不解锁 #28。
 | N0 | PASS | 复核既有隔离实例、R24 批次和历史记录；运行仅做只读回读，无新预算、无新请求。 |
 | N1 | PASS | Analysis Profile/Skill、结构化决策、硬规则及受控草案提交保持已验收。 |
 | N2 | PASS | 真实 Product Runtime、精确工具集、Native Trace 与 Draft 提交链已有真实及合成证据。 |
-| N3 | PARTIAL | 临期 ACTION_PROPOSED 与非临期 NO_ACTION 均由真实模型自主调用工具并成功保存；两个场景核心工具集合相同。将“情景相关工具路径差异”改由 #39 Agent Eval 量化的建议尚未获用户批准，因此保留原标准，不标通过。 |
+| N3 | PARTIAL | 临期 ACTION_PROPOSED 与非临期 NO_ACTION 均由真实模型自主调用工具并成功保存；两个场景核心工具集合相同，原“情景相关工具路径差异”标准未通过。用户已批准将该差异作为 #39 Agent Eval 后续量化指标；批准调整不改变本节点 PARTIAL，也不改写原始同路径证据。 |
 | N4 | PASS（范围注明） | 两份 Draft/Revision、Evidence binding、Trace、Digest、PROPOSED/空 Operations 状态已回读。NO_ACTION 未绑定政策 Evidence，此点不表述为已验证；拒绝审批与调价执行能力的既有约束保持。 |
 | N5 | PARTIAL | 本轮 R25 变更的 targeted Product API 2/2、`npm run build`、`npm run typecheck`、`npm run docs:check` 和 `git diff --check` 均通过。总体全量回归仍非全绿：保留既有 `npm run build:all` 的 Agent Runner TS2322 基线失败及根全量测试历史失败，不扩展基线例外；本轮未重跑根全量测试。 |
-| N6 | REVIEW | 用户已批准将工具路径差异作为 #39 Agent Eval 后续指标；PR #105 转 Ready for review，Issue #27 保持 Open 并同步 REVIEW。该调整不将 N3 标为 PASS。 |
+| N6 | DONE（R26 收口） | PR #105 已合并，merge SHA 7bf5b99d41c4a67f24f0250465f37c6d3f785a41；Issue #27 CLOSED/DONE，Project 状态 Done。N3 仍为 PARTIAL；未重跑或重写真实验收证据。 |
 
 **R25 结论：PARTIAL。** 两份真实草案及其持久化事实已核实；此前“未写库”属于错误/矛盾的最终回复措辞，已在正式产品结果投影中增加可验证宿主回执，原始模型记录保持不变。R24 真实模型预算、9 笔 confirmed 和 UNKNOWN 费用不变；旧 uncertain 账本不变。用户已批准把工具路径差异作为 #39 Agent Eval 后续量化指标；原 N3 结果仍为 PARTIAL，不伪称通过。PR #105 转为 Ready for review，Issue #27 保持 Open 并同步 REVIEW；不关闭 #27、不解锁 #28。
 

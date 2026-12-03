@@ -729,6 +729,134 @@ export class PiDurableRuntimeAdapter {
     return records;
   }
 
+  /**
+   * Read only the already committed successful tool results cited by one exact
+   * completed Submission. This does not activate or resume a Harness. The
+   * caller must supply a current, task-scoped authorization check binding this
+   * conversation, Submission and exact Tool Call IDs; it is checked before and
+   * after the native read so a blocked source Session is never reactivated.
+   */
+  async completedProductToolResults(
+    id: ConversationId,
+    submissionId: number,
+    expectedToolCallIds: readonly string[],
+    authorizeRead: () => void | Promise<void>,
+  ): Promise<readonly ProductToolResultRecord[]> {
+    if (!this.active) throw new Error('Completed Product result reads require an active owner');
+    if (!Number.isSafeInteger(submissionId) || submissionId <= 0
+      || expectedToolCallIds.length < 1 || expectedToolCallIds.length > 32
+      || expectedToolCallIds.some((callId) => typeof callId !== 'string' || callId.length < 1 || callId.length > 128)
+      || new Set(expectedToolCallIds).size !== expectedToolCallIds.length)
+      throw new Error('Completed Product result binding is invalid');
+    await authorizeRead();
+    const settled = await this.storage.submission(submissionId as SubmissionId, BACKGROUND_CONTEXT);
+    if (!settled || settled.conversationId !== id || settled.type !== 'input' || settled.status !== 'done'
+      || !Number.isSafeInteger(Number(settled.entry)) || !Number.isSafeInteger(Number(settled.answer)))
+      throw new Error('Completed Product Submission is unavailable');
+    const input = await this.storage.entry(id, settled.entry as EntryId, BACKGROUND_CONTEXT);
+    const answer = await this.storage.entry(id, settled.answer as EntryId, BACKGROUND_CONTEXT);
+    if (!input || !UserEntry.is(input.entry) || !answer || !AssistantEntry.is(answer.entry))
+      throw new Error('Completed Product Submission endpoints are unavailable');
+    const answerTaskId = Number(answer.entry.byTaskId);
+    if (!Number.isSafeInteger(answerTaskId) || answerTaskId <= 0)
+      throw new Error('Completed Product answer task identity is invalid');
+    const answerTask = await this.harness.getTask(answerTaskId as TaskId, BACKGROUND_CONTEXT);
+    if (!answerTask || answerTask.conversationId !== id || answerTask.kind !== GenerationTask.definition.name
+      || answerTask.background || answerTask.state.status !== 'terminal')
+      throw new Error('Completed Product answer is not owned by a terminal native generation');
+
+    const entries: EntryRecord[] = [];
+    let cursor: Cursor | undefined;
+    let reachedAnswer = false;
+    for (let pageNumber = 0; pageNumber < 8; pageNumber++) {
+      const page = await this.storage.scanEntries({
+        conversationId: id,
+        minEntryId: settled.entry as EntryId,
+        maxEntryId: settled.answer as EntryId,
+        order: 'ascending',
+      }, 256, cursor, BACKGROUND_CONTEXT);
+      entries.push(...page.items);
+      if (entries.length > 2048) throw new Error('Completed Product result range exceeds its bound');
+      if (page.items.some((record) => Number(record.id) === Number(settled.answer))) reachedAnswer = true;
+      if (!page.next) break;
+      cursor = page.next;
+    }
+    if (entries.length === 0 || Number(entries[0]?.id) !== Number(settled.entry) || !reachedAnswer
+      || entries.filter((record) => UserEntry.is(record)).length !== 1)
+      throw new Error('Completed Product result range is incomplete or crosses a Submission');
+
+    const callsByAssistant = new Map<number, Map<string, { generationTaskId: number; name: string; arguments: unknown }>>();
+    for (const record of entries) {
+      if (!AssistantEntry.is(record)) continue;
+      const generationTaskId = Number(record.byTaskId);
+      const generation = Number.isSafeInteger(generationTaskId) && generationTaskId > 0
+        ? await this.harness.getTask(generationTaskId as TaskId, BACKGROUND_CONTEXT)
+        : undefined;
+      if (!generation || generation.conversationId !== id || generation.kind !== GenerationTask.definition.name
+        || generation.background || generation.state.status !== 'terminal')
+        throw new Error('Completed Product generation ownership changed');
+      const calls = (record.model ?? []).flatMap((message) => message.role === 'assistant'
+        ? message.content.filter((block) => block.type === 'toolCall') : []);
+      const byCallId = new Map<string, { generationTaskId: number; name: string; arguments: unknown }>();
+      for (const call of calls) {
+        if (byCallId.has(call.id)) throw new Error('Completed Product assistant has duplicate Tool Call IDs');
+        byCallId.set(call.id, { generationTaskId, name: call.name, arguments: call.arguments });
+      }
+      callsByAssistant.set(Number(record.id), byCallId);
+    }
+
+    const records: ProductToolResultRecord[] = [];
+    for (const record of entries) {
+      if (!ToolResultEntry.is(record)) continue;
+      const toolTaskId = Number(record.byTaskId);
+      const task = Number.isSafeInteger(toolTaskId) && toolTaskId > 0
+        ? await this.harness.getTask(toolTaskId as TaskId, BACKGROUND_CONTEXT)
+        : undefined;
+      if (!task || task.conversationId !== id || task.kind !== ToolTask.definition.name)
+        throw new Error('Completed Product ToolTask ownership changed');
+      const nativeInput = task.input as ToolTaskInput;
+      if (nativeInput.kind !== 'model') continue;
+      const call = callsByAssistant.get(Number(nativeInput.assistant))?.get(nativeInput.callId);
+      if (!call || Number(task.owner) !== call.generationTaskId) continue;
+      if (task.state.status !== 'terminal' || task.state.outcome.status !== 'completed') continue;
+      const result = task.state.outcome.result as ToolTaskResult;
+      const resultEntryId = 'entryId' in result ? result.entryId : undefined;
+      if ((result.kind !== undefined && result.kind !== 'model') || resultEntryId === undefined
+        || Number(resultEntryId) !== Number(record.id))
+        throw new Error('Completed Product ToolTask result entry is invalid');
+      const messages = record.model ?? [];
+      if (messages.length !== 1 || messages[0]?.role !== 'toolResult')
+        throw new Error('Completed Product ToolResult transcript is invalid');
+      const message = messages[0];
+      if (message.toolCallId !== nativeInput.callId || message.toolName !== call.name)
+        throw new Error('Completed Product ToolResult does not match its native call');
+      if (!expectedToolCallIds.includes(nativeInput.callId)) continue;
+      const text = message.content.find((part) => part.type === 'text');
+      if (!text || text.type !== 'text') throw new Error('Completed Product ToolResult has no text payload');
+      records.push({
+        conversationId: id,
+        generationTaskId: call.generationTaskId,
+        submissionId,
+        toolTaskId,
+        callId: nativeInput.callId,
+        toolName: call.name,
+        arguments: call.arguments,
+        outputText: text.text,
+        details: message.details,
+      });
+    }
+    if (records.length !== expectedToolCallIds.length
+      || expectedToolCallIds.some((callId) => records.filter((item) => item.callId === callId).length !== 1))
+      throw new Error('A cited native Tool Result is missing or ambiguous');
+    await authorizeRead();
+    const after = await this.storage.submission(submissionId as SubmissionId, BACKGROUND_CONTEXT);
+    if (!after || after.conversationId !== settled.conversationId || after.status !== settled.status
+      || after.type !== settled.type || after.entry !== settled.entry || after.answer !== settled.answer
+      || after.requestId !== settled.requestId)
+      throw new Error('Completed Product Submission changed during result recovery');
+    return records;
+  }
+
   /** Observation metadata is read from the native tool-call checkpoint, never
    * from model arguments. Failure only suppresses trace association. */
   async productToolObservationTrace(

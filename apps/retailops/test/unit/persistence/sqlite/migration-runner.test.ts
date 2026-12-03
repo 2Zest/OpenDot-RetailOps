@@ -38,7 +38,7 @@ describe('RetailOps SQLite migrations', () => {
       database.exec(syntheticLegacySchema);
       migrateRetailOpsDatabase(database);
 
-      expect(database.prepare('SELECT MAX(version) AS version FROM retailops_schema_migrations').get()).toEqual({ version: 3 });
+      expect(database.prepare('SELECT MAX(version) AS version FROM retailops_schema_migrations').get()).toEqual({ version: 4 });
       expect(new SqliteProductRepository(database).findById('product-synthetic-01')).toEqual({
         contractVersion: '0.3.0',
         id: 'product-synthetic-01',
@@ -225,7 +225,7 @@ describe('RetailOps SQLite migrations', () => {
     }
   });
 
-  it('upgrades an empty database through v1, v2, and v3 and remains idempotent', () => {
+  it('upgrades an empty database through v1 to v4 and remains idempotent', () => {
     const database = new Database(':memory:');
     try {
       migrateRetailOpsDatabase(database);
@@ -234,6 +234,7 @@ describe('RetailOps SQLite migrations', () => {
         { version: 1, name: 'initial-retailops-contract-storage' },
         { version: 2, name: 'public-history-import-storage' },
         { version: 3, name: 'draft-revision-append-only-storage' },
+        { version: 4, name: 'draft-risk-review-events' },
       ]);
       expect(database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'public_history_%' ORDER BY name").all())
         .toEqual([
@@ -258,7 +259,7 @@ describe('RetailOps SQLite migrations', () => {
       migrateRetailOpsDatabase(database);
 
       expect(database.prepare('SELECT version FROM retailops_schema_migrations ORDER BY version').all())
-        .toEqual([{ version: 0 }, { version: 1 }, { version: 2 }, { version: 3 }]);
+        .toEqual([{ version: 0 }, { version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }]);
       expect(database.prepare('SELECT id FROM products').all()).toEqual([{ id: 'product-synthetic-01' }]);
       expect(database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='legacy_records'").all()).toEqual([]);
     } finally {
@@ -292,7 +293,7 @@ describe('RetailOps SQLite migrations', () => {
       expect(database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='public_history_records'").all()).toEqual([]);
       publicHistoryMigration.up = originalUp;
       migrateRetailOpsDatabase(database);
-      expect(database.prepare('SELECT MAX(version) AS version FROM retailops_schema_migrations').get()).toEqual({ version: 3 });
+      expect(database.prepare('SELECT MAX(version) AS version FROM retailops_schema_migrations').get()).toEqual({ version: 4 });
     } finally {
       publicHistoryMigration.up = originalUp;
       database.close();
@@ -383,6 +384,7 @@ describe('RetailOps SQLite migrations', () => {
         { version: 1, name: 'initial-retailops-contract-storage' },
         { version: 2, name: 'public-history-import-storage' },
         { version: 3, name: 'draft-revision-append-only-storage' },
+        { version: 4, name: 'draft-risk-review-events' },
       ]);
       expect(database.prepare('SELECT id FROM products').all()).toEqual([{ id: 'product-synthetic-01' }]);
       expect(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'draft_revision_%' ORDER BY name").all())
