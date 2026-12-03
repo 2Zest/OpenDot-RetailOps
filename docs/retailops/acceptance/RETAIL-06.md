@@ -324,3 +324,44 @@ RETAIL-06 继续 IN_PROGRESS，不标记 DONE，不解锁 #28。
 
 - R24 服务只读回读仍为 healthy，监听在 `127.0.0.1:39484`。在用户完成初始化后，`GET /api/auth/status` 从 `initialized=false` 变为 `initialized=true`。
 - 该回读只确认管理员初始化；尚未核实 Provider 的非敏感公开字段或 2,048 Token 输出上限。未创建 R24 预算账本，真实模型请求数仍为 0。Provider 配置完成前不启动 Analysis mode。
+### N. R24 真实模型双场景结果（2026-12-03）
+
+#### 运行范围与安全边界
+
+- 用户在隔离实例安全 UI 保存 Provider 后，核验到 DeepSeek Anthropic Messages、模型 deepseek-flash；API Key 仅确认已配置，不读取、输出或复制。单次输出上限 2,048 Token，零自动重试。
+- 两项任务均由正式 Product API / Node Durable 执行，运行源码基线 97c75054b54f69e7ec4bcfa1bcd07fd06c235e32，为 feat/retail-06 后续提交的祖先。隔离实例 127.0.0.1:39484 仅监听 loopback，健康检查 healthy。运行日志：data/logs/retail-06-r24-analysis-server-restart.log。
+- 两项任务使用同一 SIMULATED snapshot：snapshot-retailops-r24-simulated-2026-12-03，观测时间 2026-12-03T00:00:00Z。商品、两个批次和政策仍分别有独立 Evidence ID，均为 SIMULATED。只读回读确认商品、批次、政策身份及业务事实：近效期批次到期日 2026-12-08、非临期批次 2027-06-30，质量 PASS；两批次库存均满足 8 = 1 不可售 + 6 可售 + 1 预留。业务数据库 SHA-256 从预检值 82074c4109f81cf704479fdd8c324d63be7555bab8838f944cdcc0257d58d519 变为 e6ba2942253924d41539b1a48b8bb7a70b8edb8fbcd21ff5da732f6b06337477，数据库包含新增 Draft、Revision、Operation，因此整库摘要变化不作为 fixture 被修改的证据；隔离库位置为 data/retailops/retailops.sqlite。
+- 两次请求均由模型按情景自主选择工具，测试程序未注入工具序列。没有审批或价格执行副作用。
+
+#### 两个真实任务及持久化结果
+
+| 场景 | Session / Product Input | 原生状态 | 模型实际工具轨迹 | 业务结果 |
+|---|---|---|---|---|
+| 临期 | Session 326dc744-23a6-408a-a23c-793b2b3b39bf；Input 648a95e1-c446-456d-9205-5805be2aa4a8 | Input completed；该会话 SQLite 中 Submission 9 done；4 次模型请求均 confirmed | retailops_get_product + retailops_get_batch；retailops_measure_markdown；retailops_submit_analysis_draft | ACTION_PROPOSED，Draft analysis-draft-c2d4b5e1ebe8b5f2558fc89d8e91370eb12b9cb6d27b7c95a7390d2253eba4d6 / DRAFTED rev 1；Draft digest sha256:b72ec8253f938700541fc05030b9fdf0c97c08c9408a382c5a07b500d3d54d39；Revision canonical digest sha256:2ffccdfcbb3fa087daf7fff67b88f334d5267ecd20214ccbe3ca2f788b076f5a。Operation analysis-operation-b0db119e40b19446a9c8d26752fce7355c13f09716282e0bf0cf8ebad48bfaa7 为 MARKDOWN_PROPOSAL / PROPOSED。 |
+| 非临期 | Session d10171ab-13ea-42b3-867f-df09f5cbdb18；Input 1df58ebe-95aa-43b3-82f9-3a74487b5410 | Input completed；该会话 SQLite 中 Submission 9 done；5 次模型请求均 confirmed | retailops_get_batch + retailops_get_product；retailops_measure_markdown；首次 retailops_submit_analysis_draft 因 Evidence 不属于 Draft snapshot 被拒；模型修正引用后再次提交成功 | NO_ACTION，空 Operations；Draft analysis-draft-65e43fdf0d403758ece7765a8479fd729d9395fcbe487d4105991be51b65d7fd / DRAFTED rev 1；Draft digest sha256:1262e6107692db5bf116693300d2a09e7639e6440d6307cc633d3490fe15b60b；Revision canonical digest sha256:f0c73902e5ab157ac264a1a0486c5cc33eb8817ca27624d95012aa4aaac9b97e。 |
+
+- 临期测算实际返回候选 ordinal 0，resultRef=744e7294-0d32-4384-9a85-4cf0942e01e3，折扣 50 分、建议价 650 分；基准价 700 分、成本 500 分，hardRulesPassed=true。Operation 仅为 PROPOSED，不具备批准或执行状态。
+- 两份草案的 Tool Result、Evidence、Native Trace 与 Revision digest 均可从隔离数据库回读。临期草案绑定商品、批次、政策 Evidence；非临期草案绑定商品与批次 Evidence，Draft 中保存相同 policy ID/revision。失败的非临期提交调用保留在 Native Trace 中，错误后模型恢复并成功保存；没有第三份草案。
+- 临期测算结果说明需求/损耗参数来自输入中的 SIMULATED 场景假设，并非已验证的实体销量、实际需求或价格弹性。两个场景都使用了 retailops_measure_markdown；非临期模型最终因缺少宿主需求/阈值证据而选择 NO_ACTION。归一化公开销售额未被解释为实体销售数量。
+- 两个最终模型回复都出现“未写库”表述，但 SQLite 回读确认 Draft 与 Revision 已持久化。这是回复事实表述不一致；以产品状态和持久化记录为准。
+- 成功的 NO_ACTION 修订保存了 policy ID/revision，但 Evidence binding 只有商品与非临期批次；该事实保留供 Review，不表述为政策 Evidence 已绑定。
+
+#### 预算、旧批次与费用
+
+- 新 R24 ledger：data/db/retailops/retail-06/model-budgets/instance.json，权限 0600。12 次授权中已使用 9 次且均 confirmed；reserved、dispatched、uncertain 均为 0，diagnostics 为空。用量：input 5,409、cache-read 25,088、cache-write 0、output 4,379 Token；本地预算口径 input 30,497 / 96,000、output 4,379 / 24,576。未超过单次 2,048 输出上限，无自动重试。
+- Provider usage 的 cost 字段为 0，但不是供应商账单证明，不能说免费；本批次实际费用仍为 UNKNOWN。
+- 旧批次仍为 12 confirmed + 1 uncertain；确认输入 40,655（含 cache-read）、输出 6,415，费用 UNKNOWN。本轮只读 SHA-256 仍为 723633adfe0b0107490b8d567d9146dfef2fbc3d1740b959f010478c46b2e1ae，没有清除或修改旧账本。
+
+#### 节点矩阵与结论
+
+| 节点 | 结论 | 依据 |
+|---|---|---|
+| N0 | PASS | R17 冻结的基线、依赖、隔离范围、工具及预算约束；本轮复核旧账本摘要与运行实例。 |
+| N1 | PASS | Analysis Profile/Skill、严格草案契约及代码层规则已完成，见前序回执。 |
+| N2 | PASS | 正式 Product Runtime、精确 RetailOps 工具权限、Trace 与受控 DRAFTED 提交已通过合成入口及前序真实工具层验收。 |
+| N3 | PARTIAL | 两个不同场景都由真实模型自主产生工具调用，并保存不同 disposition 的草案；但两场景实际核心工具集合相同（商品、批次、Markdown、草案提交），未满足“工具路径差异”标准。不能把调用顺序不同或决策结果不同等同于路径不同。 |
+| N4 | PASS（已验证部分） | 两个 Draft/Revision、Evidence/Trace 与 canonical digest 可复核；一个 PROPOSED Operation、一个 NO_ACTION 空 Operation 集合正确；Evidence 引用错误被拒后模型恢复。没有审批/执行副作用。其余确定性负向覆盖见前序回执。 |
+| N5 | PARTIAL | 本轮未改业务源码，仅补验收文档。R24 工程结果沿用 Section L：RetailOps 包测试 221/221 通过；build:all 因既有 Agent Runner TS2322 失败；根全量测试的 9 项失败/12 文件失败本轮未重跑，保留此前基线归类、不声称全量通过。本轮仅重跑 docs:check（退出码 0，303 个 Markdown 文件）与 git diff --check（退出码 0）。 |
+| N6 | IN_PROGRESS | 更新现有 PR #105 的验收记录和说明，保持 Draft、Issue #27 OPEN/IN_PROGRESS，等待主控 Review。 |
+
+**最终结论：PARTIAL。** 临期 ACTION_PROPOSED 与非临期 NO_ACTION 的真实产品链及持久化均已有可复核证据；N3 的不同工具路径标准未满足，因此 #27 未完成、Issue 不关闭、#28 不解锁。本轮不追加真实调用、不扩大批准预算，也不把草案生成结果表述为完整经营分析验收。
