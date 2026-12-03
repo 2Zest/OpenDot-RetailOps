@@ -3,7 +3,7 @@
 日期：2026-12-03
 Issue：[#28 RETAIL-08｜独立风控审查](https://github.com/2Zest/OpenDot-RetailOps/issues/28)
 分支：feat/retail-08 → develop/retailops
-状态：N0 已批准；N1–N4 合成及正式 Product API/Handoff 验收通过；N5 定向回归通过、全量根测试未完成；N6 更新现有 PR #106 待主控 Review。真实模型未运行。
+状态：N0 已批准；N1–N4 合成及正式 Product API/Handoff 验收通过；真实 Reviewer Handoff 未完成（工具读取受阻）；N5 定向回归通过、全量根测试未完成；N6 更新现有 PR #106 待主控 Review。
 
 ## 1. 目标与边界
 
@@ -68,7 +68,7 @@ R27 批准并实施 v4 migration；原 v3 migration 与历史事件保持不变�
 | N1 协议 | 固定身份、输入摘要、规则版本、可信时间、发现码、终态。 | 严格 Schema；模型异常意见不改变宿主结果。 |
 | N2 确定性复核 | 校验产品、批次、库存、Expiry、Quality、Evidence 来源/时效、Policy ID/revision、计算结果与 Operation 候选价格。 | 合法 ACTION 可 PASS；折扣/最低贡献违规、过期、质量异常、Evidence 缺失/失效均阻断。 |
 | N3 生命周期 | 原生 DraftRevision Repository 持久化回执，绑定原 Revision，幂等、原子提交。 | Digest 篡改或 Revision 变化拒绝；拒绝/失败/超时不进 AWAITING_MANAGER；NO_ACTION 不可执行；事务失败无半成品。 |
-| N4 产品入口 | 独立 Analyst/Reviewer Profile、Session、Grant 和合成 Provider，经正式 Product API 与原 Handoff 验证。 | 工具 allowlist 与执行授权一致；跨任务引用、非 Reviewer、无/撤销 Grant、未知工具、超时及失败被拒。 |
+| N4 产品入口 | 独立 Analyst/Reviewer Profile、Session、Grant 经正式 Product API 与原 Handoff 验证。 | 合成 Provider 验收 PASS；真实 Provider Handoff 已运行但读取冻结草案时被宿主阻断，故真实风控审查 BLOCKED，不能以 Handoff/模型任务完成态代替审查成功。 |
 | N5 回归 | 包级 build/typecheck/test、产品 Handoff 定向测试、docs 与 diff 检查，核对基线失败。 | 不改旧断言；真实与合成证据分开记录。 |
 | N6 Review | 验收矩阵与独立 PR #28。 | 未合并前 Issue 保持 OPEN/REVIEW；真实模型需另行申请预算。 |
 
@@ -117,15 +117,28 @@ N0 未启动服务、未访问 Provider、未触碰运行数据库、未调用�
 - 原始真实模型需求未执行：本节点仅合成 Provider 验收。后续真实 Reviewer 验收仍须另行申请预算并获批。
 
 
-## 9. 真实 Reviewer Handoff 方案与执行状态（2026-12-03）
+## 9. 首次真实 Reviewer Handoff 准备与拒绝历史（2026-12-03）
 
-当前代码和产品入口已通过合成 Provider 验收；本节是预算申请草案，不授权启动服务、发送真实请求或读取凭据。
+本节记录首次真实验收准备与第一次 POST 拒绝；当时没有模型请求。后续经用户授权的纠正尝试见第 10 节。
+
+当时合成 Provider 验收已通过；以下记录首次真实验收准备与该次拒绝结果。随后真实调用预算经用户批准并执行一次纠正尝试，结果见第 10 节。
 
 - 目标：对一个 ACTION_PROPOSED 冻结修订执行一次真实 Reviewer Handoff；上游 Analysis 输入使用相同正式产品入口和 SIMULATED fixture，由合成 Provider 生成并持久化原生工具结果，不额外消耗真实模型调用。
 - 隔离：独立 Reviewer Profile、Node Durable Session、Conversation、Submission 和 Task；仅授予 retailops_read_risk_review_draft 与 retailops_submit_risk_review 两项能力；禁止其他工具、审批、执行与真实商户数据。
-- 预算提案：最多 3 次上游请求、累计输入估算 12,000 Token、累计输出 1,536 Token、每次输出最多 512 Token、零自动重试。预期顺序为读取冻结草案、提交结构化意见、返回最终答复；若运行前预计会超过额度则不发请求，若 usage 缺失/非法、结果不确定或预算门禁触发则立即停止并保留账本。
+- 当时提交并获批准的预算：最多 3 次上游请求、累计输入估算 12,000 Token、累计输出 1,536 Token、每次输出最多 512 Token、零自动重试。原预期为读取冻结草案、提交结构化意见、返回最终答复；实际结果见第 10 节。
 - 价格参考：按 DeepSeek 官方 deepseek-flash 未缓存输入 $0.30/百万 Token 与输出 $1.20/百万 Token 粗算，令牌上限约 $0.00545；实际费用以 Provider usage/账单为准，本地预算不是美元硬上限。
 - 用户已批准该独立真实验收预算（3 请求、输入估算 12,000、累计输出 1,536、单次 512、零自动重试），并已在 39485 隔离实例的安全 UI 配置 DeepSeek。
-- 用户亦批准 60 分钟、最多 3 次的 Node Durable 一次性授权。2026-12-03 经产品 UI 创建并回读 R08 Reviewer Grant；Provider 为 DeepSeek `deepseek-flash`，能力精确为 `retailops_read_risk_review_draft` 与 `retailops_submit_risk_review`，不含文件、MCP、审批或价格执行；有效至 2026-12-03 11:34 UTC。旧空权限 Grant 已被替换。
-- 首次产品入口 POST 被服务端以 4xx 拒绝，UI 仅返回通用提示“服务端拒绝了操作，请刷新并核对权限、成员范围或群聊版本”。只读 DB 回读：群聊仍为 4 条 system_event、message_count=0；没有 user message、Handoff、Member Input、Product Input、Submission 或 Task。没有模型请求发出，真实调用账本未消费。错误码和服务端具体拒绝原因无法从当前脱敏日志/界面确定。已清空仅由本次操作填写的未发送输入；未重试。Grant 暂保持 60 分钟期限内有效。
-- 真实 Reviewer Handoff 仍为 BLOCKED/NOT_RUN，不能将授权创建视为模型验收通过；恢复前需定位 POST 4xx 的具体原因并重新核验 Grant、群聊版本与成员绑定。历史合成验收仍独立有效。
+- 用户亦批准 60 分钟、最多 3 次的 Node Durable 一次性授权。首次经产品 UI 创建并回读的 R08 Reviewer Grant 有效至 2026-12-03 11:34 UTC；后续纠正 Grant 及其最终期限见第 10 节。
+- 首次产品入口 POST 被服务端以 4xx 拒绝，UI 仅返回通用提示“服务端拒绝了操作，请刷新并核对权限、成员范围或群聊版本”。只读 DB 回读：群聊仍为 4 条 system_event、message_count=0；没有 user message、Handoff、Member Input、Product Input、Submission 或 Task。没有模型请求发出，真实调用账本未消费。错误码和服务端具体拒绝原因无法从当前脱敏日志/界面确定。已清空仅由本次操作填写的未发送输入；未重试。以上为该次状态快照，后续 Grant 状态见第 10 节。
+- 该次 POST 4xx 没有产生 Handoff 或模型请求，不能视为真实验收。后续纠正尝试已实际运行，状态与阻塞原因见第 10 节。历史合成验收仍独立有效。
+
+
+## 10. 纠正 Handoff 真实验收回执（2026-12-03）
+
+- 一次 UI mention 解析拒绝未产生消息或 Handoff。随后目标标记被写在同一行的旧 Handoff 恢复失败并保持 `uncertain`，模型请求数为 0；未重放、未改写。用户批准后创建了新的纠正 Handoff 和同范围的一次性 Grant：Node Durable、R08 Reviewer、最多 3 次请求、有效 60 分钟，仅含 `retailops_read_risk_review_draft` 与 `retailops_submit_risk_review`。未授予文件、MCP、审批或调价执行能力。
+- 纠正 Handoff 的 Product Input、原生 Submission 与 Task 均到达 `completed`，模型请求计数为 3/3。原生模型 usage 合计记录为 uncached input 1,428、cache-read input 1,920、output 709 Token；费用未计价，仍为 UNKNOWN。预算已耗尽，不再发起请求。
+- 原生 Pi 记录显示 Reviewer 两次调用 `retailops_read_risk_review_draft`，两次 Tool Result 均为宿主错误 `Durable Session is blocked`；`retailops_submit_risk_review` 调用次数为 0。模型最终明确拒绝在未读到证据时提交意见。Handoff 的 `completed` 仅表示模型任务返回了答复，不表示风险审查通过。
+- 只读核验确认来源 Analyst Session 的 Product Input 和原生 Submission 已完成，所需原生 Tool Result 已持久化，但来源 Product Runtime 当前为 `blocked`。当前 `product-runtime.ts` 的 Reviewer `loadTrustedResults` 在读取已完成结果前调用 `this.authorize(sourceSessionId)`；`authorize()` 对 `blocked` 来源 Session 直接拒绝。因此 Reviewer 在恢复可信结果前被阻断，尚未进入确定性复核或模型意见持久化。
+- RetailOps DraftRevision 未新增 Risk Review Event，状态仍为 `DRAFTED`；唯一 Operation 仍为 `PROPOSED`。没有经理审批、价格执行或其他业务副作用。旧失败记录、Session、原生结果与预算记录均保留。
+- 真实 Reviewer N4 结论：**BLOCKED/PARTIAL**；不能标记 Issue DONE。最小后续修复需要在不恢复/重启来源 Agent 的前提下，为**同一所有者、固定 Draft/Revision/Digest、已完成 Submission、精确 Tool Call ID 集合**提供受限的只读来源校验；仍需逐项校验持久结果和摘要，不能简单移除来源权限校验。该变化影响执行授权边界，尚未实施，需主控确认后再改源码。
+- 一次性 Grant 的 3 次请求上限已用尽；记录显示其时间上限为 2026-12-03 12:11:53 UTC，且当前实现未提供单独撤销该 Grant 的用户操作入口。未直接修改数据库、未创建替代 Grant；Grant 到期后失效。
