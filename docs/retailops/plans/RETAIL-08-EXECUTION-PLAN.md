@@ -126,6 +126,6 @@ N0 未启动服务、未访问 Provider、未触碰运行数据库、未调用�
 - 预算提案：最多 3 次上游请求、累计输入估算 12,000 Token、累计输出 1,536 Token、每次输出最多 512 Token、零自动重试。预期顺序为读取冻结草案、提交结构化意见、返回最终答复；若运行前预计会超过额度则不发请求，若 usage 缺失/非法、结果不确定或预算门禁触发则立即停止并保留账本。
 - 价格参考：按 DeepSeek 官方 deepseek-flash 未缓存输入 $0.30/百万 Token 与输出 $1.20/百万 Token 粗算，令牌上限约 $0.00545；实际费用以 Provider usage/账单为准，本地预算不是美元硬上限。
 - 用户已批准该独立真实验收预算（3 请求、输入估算 12,000、累计输出 1,536、单次 512、零自动重试），并已在 39485 隔离实例的安全 UI 配置 DeepSeek。
-- 用户亦批准 60 分钟、最多 3 次的 Node Durable 一次性授权。2026-12-03T10:34:41.973Z 经产品 UI 创建 Grant `75612c69-cba3-4287-8d29-9109ead75e60`，绑定 R08 Reviewer、workspace `web:82a24a5c-9847-4f0a-8189-fb58147e9d8f`、DeepSeek Provider `beb6b9f2860dd789`；能力精确为 `retailops_read_risk_review_draft` 与 `retailops_submit_risk_review`，不含文件、MCP、审批或价格执行；有效至 2026-12-03T11:34:41.973Z UTC。旧空权限 Grant 已被替换。
+- 用户亦批准 60 分钟、最多 3 次的 Node Durable 一次性授权。2026-12-03 经产品 UI 创建并回读 R08 Reviewer Grant；Provider 为 DeepSeek `deepseek-flash`，能力精确为 `retailops_read_risk_review_draft` 与 `retailops_submit_risk_review`，不含文件、MCP、审批或价格执行；有效至 2026-12-03 11:34 UTC。旧空权限 Grant 已被替换。
 - 首次产品入口 POST 被服务端以 4xx 拒绝，UI 仅返回通用提示“服务端拒绝了操作，请刷新并核对权限、成员范围或群聊版本”。只读 DB 回读：群聊仍为 4 条 system_event、message_count=0；没有 user message、Handoff、Member Input、Product Input、Submission 或 Task。没有模型请求发出，真实调用账本未消费。错误码和服务端具体拒绝原因无法从当前脱敏日志/界面确定。已清空仅由本次操作填写的未发送输入；未重试。Grant 暂保持 60 分钟期限内有效。
 - 真实 Reviewer Handoff 仍为 BLOCKED/NOT_RUN，不能将授权创建视为模型验收通过；恢复前需定位 POST 4xx 的具体原因并重新核验 Grant、群聊版本与成员绑定。历史合成验收仍独立有效。
