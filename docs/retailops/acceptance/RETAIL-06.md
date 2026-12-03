@@ -383,6 +383,11 @@ RETAIL-06 继续 IN_PROGRESS，不标记 DONE，不解锁 #28。
 - 非临期 Draft `analysis-draft-65e43fdf0d403758ece7765a8479fd729d9395fcbe487d4105991be51b65d7fd` 为 DRAFTED，Revision 1 canonical digest 为 `sha256:f0c73902e5ab157ac264a1a0486c5cc33eb8817ca27624d95012aa4aaac9b97e`，Draft digest 为 `sha256:1262e6107692db5bf116693300d2a09e7639e6440d6307cc633d3490fe15b60b`；Operations 为空。成功 Revision 的 Evidence digest/binding 仅含商品 `evidence-retailops-r24-product` 和非临期批次 `evidence-retailops-r24-batch-non-expiring`，Trace 绑定该 Session、Submission 9 及商品/批次/成功提交调用。Draft 保存了 policy ID/revision，但成功 NO_ACTION Revision 没有政策 Evidence binding；没有以未绑定政策 Evidence 声称政策已验证。Markdown Tool Result 曾存在，但不属于该成功 Draft 的 Evidence binding。
 - 两个真实场景最终使用了相同核心工具集合（商品、批次、Markdown 测算、草案提交）；只存在顺序/结果/disposition 差异，没有达到工具路径不同的原验收标准。NO_ACTION 保持空 Operations 且仅 DRAFTED；未产生审批或执行副作用。
 
+#### 原生草案工具提交回执
+
+- 临期成功 Tool Result（commit_seq=101，call_00_aCQWEhgeXwUXlYD55OgW9576）原文：{"status":"DRAFTED","draftId":"analysis-draft-c2d4b5e1ebe8b5f2558fc89d8e91370eb12b9cb6d27b7c95a7390d2253eba4d6","revision":1,"canonicalDigest":"sha256:2ffccdfcbb3fa087daf7fff67b88f334d5267ecd20214ccbe3ca2f788b076f5a","disposition":"ACTION_PROPOSED","idempotentReplay":false}
+- 非临期首次提交 Tool Result（commit_seq=92）被拒绝，原始错误为 Bound Evidence must be in the Draft snapshot；成功重提 Tool Result（commit_seq=140，call_00_kNYb8HUFakqbyqUEMo010035）原文：{"status":"DRAFTED","draftId":"analysis-draft-65e43fdf0d403758ece7765a8479fd729d9395fcbe487d4105991be51b65d7fd","revision":1,"canonicalDigest":"sha256:f0c73902e5ab157ac264a1a0486c5cc33eb8817ca27624d95012aa4aaac9b97e","disposition":"NO_ACTION","idempotentReplay":false}
+
 #### 产品最终结果修正及回归
 
 - `src/personal-agent/product-runtime.ts` 现在只在已完成 Product Runtime 结果投影时，使用本次 `waitForInputResult` 返回的原生 Submission ID 查找同一 Session/Submission 的 DraftRevision。仅当 Revision 与 Draft 均为当前 DRAFTED，NO_ACTION 的 Operations 为空，或 ACTION_PROPOSED 的唯一 Operation 为 PROPOSED 时，附加宿主生成的状态、revision 和 canonical digest 回执；未找到或无法校验时明确显示未确认/无法验证，不接受模型自述作为保存证明。
