@@ -318,3 +318,9 @@ RETAIL-06 继续 IN_PROGRESS，不标记 DONE，不解锁 #28。
 - 在该实例数据库和 scope 上执行无模型的确定性工具预检：商品及两个批次均 FOUND；固定历史需求估算 COMPLETED，完整 90/90 天样本，值语义为 `PROVIDER_NORMALIZED_SALE_AMOUNT`；临期及非临期 SIMULATED 测算均返回一个候选，ordinal 0 为 CALCULATED；store 1 的需求读取被拒绝为 OUT_OF_SCOPE。此处为受控工具层直接调用，不作为模型或 Product Runtime 证据。
 - 另运行临时合成 Product Runtime 集成预检：以 R24 实际 RetailOps SQLite 的副本启动正式 Node Durable Product API，由脚本化 Anthropic SSE Provider 驱动 NO_ACTION 与 ACTION_PROPOSED 两条产品链；检查到固定历史需求结果、归一化金额语义、DRAFTED Revision、ACTION 的 PROPOSED Operation 及 canonical digest，未触发审批或价格执行。此 Provider 预设了工具调用序列，**只证明产品协议、授权、写入与持久化控制，不证明真实模型自主规划**。临时测试首次失败是临时断言仍只列出两个 NO_ACTION Evidence binding；加入本场景显式引用的 Demand binding 后重跑通过：1 项通过、另 1 项因名称过滤跳过，退出码 0。源 R24 数据库 SHA-256 测试前后均为 `82074c4109f81cf704479fdd8c324d63be7555bab8838f944cdcc0257d58d519`。脱敏日志保存在隔离 worktree `data/logs/retail-06-r24-synthetic-product-preflight.log`；临时 harness 未提交。
 - R24 真实验收仍 BLOCKED，等待用户在 loopback UI 完成专用管理员和 DeepSeek Provider 配置，并将单次模型输出上限设为已批准的 2,048 Token。配置前不启动分析模式、不创建预算预约、不发送消息。后续真实任务仍需模型自主选择路径并通过原授权工具；合成结果不能替代该验收。
+
+
+### M.1 R24 管理员初始化状态更新（2026-12-03）
+
+- R24 服务只读回读仍为 healthy，监听在 `127.0.0.1:39484`。在用户完成初始化后，`GET /api/auth/status` 从 `initialized=false` 变为 `initialized=true`。
+- 该回读只确认管理员初始化；尚未核实 Provider 的非敏感公开字段或 2,048 Token 输出上限。未创建 R24 预算账本，真实模型请求数仍为 0。Provider 配置完成前不启动 Analysis mode。
