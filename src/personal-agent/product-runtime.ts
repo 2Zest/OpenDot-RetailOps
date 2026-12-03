@@ -2313,24 +2313,16 @@ export class ProductRuntimeService {
           },
         });
       const submitTool = createSubmitTool(analysisScope!);
-      const submitParameters = Type.Union([
-        Type.Object({
-          disposition: Type.Literal('NO_ACTION'),
-          rationale: Type.String({ minLength: 1, maxLength: 2000 }),
-          uncertainties: Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { maxItems: 32 }),
-          resultRefs: Type.Array(Type.String({ minLength: 1, maxLength: 128 }), { minItems: 1, maxItems: 32 }),
-        }),
-        Type.Object({
-          disposition: Type.Literal('ACTION_PROPOSED'),
-          rationale: Type.String({ minLength: 1, maxLength: 2000 }),
-          uncertainties: Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { maxItems: 32 }),
-          resultRefs: Type.Array(Type.String({ minLength: 1, maxLength: 128 }), { minItems: 1, maxItems: 32 }),
-          proposal: Type.Object({
-            resultRef: Type.String({ minLength: 1, maxLength: 128 }),
-            candidateOrdinal: Type.Integer({ minimum: 0 }),
-          }),
-        }),
-      ]);
+      const submitParameters = Type.Object({
+        disposition: Type.Enum(['NO_ACTION', 'ACTION_PROPOSED']),
+        rationale: Type.String({ minLength: 1, maxLength: 2000 }),
+        uncertainties: Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { maxItems: 32 }),
+        resultRefs: Type.Array(Type.String({ minLength: 1, maxLength: 128 }), { minItems: 1, maxItems: 32 }),
+        proposal: Type.Optional(Type.Object({
+          resultRef: Type.String({ minLength: 1, maxLength: 128 }),
+          candidateOrdinal: Type.Integer({ minimum: 0 }),
+        })),
+      });
       const submitRegistration = defineTool({
         name: submitTool.name,
         description: submitTool.description,

@@ -22,10 +22,15 @@ import {
 } from '../apps/retailops/dist/index.js';
 import {
   analysisBatchFixture,
-  analysisEvidenceFixture,
+  analysisNonExpiringBatchFixture,
+  analysisProductEvidenceFixture,
+  analysisBatchEvidenceFixture,
+  analysisNonExpiringBatchEvidenceFixture,
+  analysisPolicyEvidenceFixture,
   analysisPolicyFixture,
   analysisProductFixture,
   analysisScopeFixture,
+  analysisNonExpiringScopeFixture,
 } from '../apps/retailops/test/fixtures/analysis-scenarios.js';
 
 let root = '';
@@ -284,9 +289,10 @@ async function start(analysis?: { providerId: string; baseUrl: string; scopes?: 
       PLUGIN_AUTO_SCAN: 'false',
       ...(analysis ? {
         MINICLAW_RETAILOPS_ANALYSIS_MODE: 'true',
-        ...(analysis.scopes
-          ? { MINICLAW_RETAILOPS_ANALYSIS_SCOPES: JSON.stringify(analysis.scopes) }
-          : { MINICLAW_RETAILOPS_ANALYSIS_SCOPE: JSON.stringify(analysisScopeFixture) }),
+        MINICLAW_RETAILOPS_ANALYSIS_SCOPES: JSON.stringify(analysis.scopes ?? [
+          analysisScopeFixture,
+          analysisNonExpiringScopeFixture,
+        ]),
         MINICLAW_RETAILOPS_ANALYSIS_PROVIDER_ID: analysis.providerId,
         MINICLAW_RETAILOPS_ANALYSIS_MODEL_ID: 'fixture-analysis-model',
         MINICLAW_RETAILOPS_ANALYSIS_API: 'anthropic-messages',
@@ -355,9 +361,15 @@ function seedRetailOpsData() {
     const products = new SqliteProductRepository(database);
     const batches = new SqliteBatchRepository(database);
     const policies = new SqlitePolicyRepository(database);
-    evidence.save(analysisEvidenceFixture);
+    for (const item of [
+      analysisProductEvidenceFixture,
+      analysisBatchEvidenceFixture,
+      analysisNonExpiringBatchEvidenceFixture,
+      analysisPolicyEvidenceFixture,
+    ]) evidence.save(item);
     products.save(analysisProductFixture);
     batches.save(analysisBatchFixture);
+    batches.save(analysisNonExpiringBatchFixture);
     policies.save(analysisPolicyFixture);
   } finally {
     database.close();
@@ -384,12 +396,19 @@ test('formal Product API recovers native evidence and persists synthetic NO_ACTI
     capturedRequests.push(body);
     const ordinal = capturedRequests.length;
     let response: ReturnType<typeof messageSse>;
-    if (ordinal === 1) {
-      response = messageSse({
-        type: 'tool', name: 'retailops_get_batch', id: 'toolu-read-batch',
-        args: { batchId: analysisScopeFixture.batchId },
-      }, ordinal);
-    } else if (ordinal === 2) {
+    if (ordinal === 1 || ordinal === 6) {
+      const selectedScope = ordinal === 1 ? analysisNonExpiringScopeFixture : analysisScopeFixture;
+      const callId = ordinal === 1 ? 'toolu-read-product-no-action' : 'toolu-read-product-action';
+      const args = { productId: selectedScope.productId };
+      toolCalls.push({ name: 'retailops_get_product', input: args });
+      response = messageSse({ type: 'tool', name: 'retailops_get_product', id: callId, args }, ordinal);
+    } else if (ordinal === 2 || ordinal === 7) {
+      const selectedScope = ordinal === 2 ? analysisNonExpiringScopeFixture : analysisScopeFixture;
+      const callId = ordinal === 2 ? 'toolu-read-batch-no-action' : 'toolu-read-batch-action';
+      const args = { batchId: selectedScope.batchId };
+      toolCalls.push({ name: 'retailops_get_batch', input: args });
+      response = messageSse({ type: 'tool', name: 'retailops_get_batch', id: callId, args }, ordinal);
+    } else if (ordinal === 3) {
       const args = {
         storeId: analysisScopeFixture.storeId,
         skuId: analysisScopeFixture.skuId,
@@ -398,42 +417,33 @@ test('formal Product API recovers native evidence and persists synthetic NO_ACTI
         targetWindow: { start: '2099-01-01', end: '2099-01-01' },
       };
       toolCalls.push({ name: 'retailops_estimate_demand', input: args });
-      response = messageSse({
-        type: 'tool', name: 'retailops_estimate_demand', id: 'toolu-demand-no-data', args,
-      }, ordinal);
-    } else if (ordinal === 3) {
+      response = messageSse({ type: 'tool', name: 'retailops_estimate_demand', id: 'toolu-demand-no-data', args }, ordinal);
+    } else if (ordinal === 4) {
       const failedResult = findAnalysisToolResult(body.messages, (row) => row.status === 'REJECTED');
       if (failedResult?.code !== 'DATA_SOURCE_UNAVAILABLE')
         providerFixtureErrors.push('Expected the missing demand window to return DATA_SOURCE_UNAVAILABLE before draft submission');
-      const resultRef = findAnalysisResultRef(body.messages);
-      if (!resultRef) throw new Error('Synthetic provider did not observe the prior native Tool Result');
+      const productRef = findAnalysisResultRefFor(body.messages, (row) => row.toolCallId === 'toolu-read-product-no-action');
+      const batchRef = findAnalysisResultRefFor(body.messages, (row) => row.toolCallId === 'toolu-read-batch-no-action');
+      if (!productRef || !batchRef) throw new Error('Synthetic provider did not observe both native Product and Batch results');
       const args = {
         disposition: 'NO_ACTION',
-        rationale: '合成协议验证：继续观察。',
+        rationale: '合成协议验证：非临期批次不生成调价方案。',
         uncertainties: ['此结论来自合成 Provider，不是自主经营分析。'],
-        resultRefs: [resultRef],
+        resultRefs: [productRef, batchRef],
       };
       toolCalls.push({ name: 'retailops_submit_analysis_draft', input: args });
-      response = messageSse({ type: 'tool', name: 'retailops_submit_analysis_draft', id: 'toolu-submit-draft', args }, ordinal);
-    } else if (ordinal === 5) {
-      const args = { batchId: analysisScopeFixture.batchId };
-      toolCalls.push({ name: 'retailops_get_batch', input: args });
-      response = messageSse({
-        type: 'tool', name: 'retailops_get_batch', id: 'toolu-read-non-expiring-batch', args,
-      }, ordinal);
-    } else if (ordinal === 6) {
+      response = messageSse({ type: 'tool', name: 'retailops_submit_analysis_draft', id: 'toolu-submit-no-action', args }, ordinal);
+    } else if (ordinal === 8) {
       const args = {
         batchId: analysisScopeFixture.batchId,
         policyId: analysisScopeFixture.policyId,
         policyRevision: analysisScopeFixture.policyRevision,
       };
       toolCalls.push({ name: 'retailops_measure_markdown', input: args });
-      response = messageSse({
-        type: 'tool', name: 'retailops_measure_markdown', id: 'toolu-measure-markdown', args,
-      }, ordinal);
-    } else if (ordinal === 7) {
-      const batchRef = findAnalysisResultRefFor(body.messages, (row) =>
-        row.status === 'FOUND' && row.toolCallId === 'toolu-read-non-expiring-batch');
+      response = messageSse({ type: 'tool', name: 'retailops_measure_markdown', id: 'toolu-measure-markdown', args }, ordinal);
+    } else if (ordinal === 9) {
+      const productRef = findAnalysisResultRefFor(body.messages, (row) => row.toolCallId === 'toolu-read-product-action');
+      const batchRef = findAnalysisResultRefFor(body.messages, (row) => row.toolCallId === 'toolu-read-batch-action');
       const markdownRef = findAnalysisResultRefFor(body.messages, (row) =>
         row.status === 'PROPOSAL' && row.toolCallId === 'toolu-measure-markdown'
         && row.result?.status === 'CALCULATED' && Array.isArray(row.result?.candidates));
@@ -449,25 +459,19 @@ test('formal Product API recovers native evidence and persists synthetic NO_ACTI
         || !markdownResult.result?.candidates?.some((candidate: Record<string, unknown>) =>
           candidate.inputOrdinal === 0 && candidate.status === 'CALCULATED' && candidate.hardRulesPassed === true))
         providerFixtureErrors.push('Markdown model projection must be compact and retain the authorized policy plus a valid candidate ordinal');
-      if (!batchRef || !markdownRef) {
-        providerFixtureErrors.push(JSON.stringify({
-          batchRef,
-          markdownRef,
-          tail: body.messages.slice(-8),
-        }));
+      if (!productRef || !batchRef || !markdownRef) {
+        providerFixtureErrors.push(JSON.stringify({ productRef, batchRef, markdownRef, tail: body.messages.slice(-8) }));
         response = messageSse({ type: 'text', text: 'SYNTHETIC_RETAIL_ANALYSIS_FIXTURE_ERROR' }, ordinal);
       } else {
-      const args = {
-        disposition: 'ACTION_PROPOSED',
-        rationale: '合成协议验证：引用受信临期测算候选形成待审批草案。',
-        uncertainties: ['价格与成本来自 SIMULATED fixture。'],
-        resultRefs: [batchRef, markdownRef],
-        proposal: { resultRef: markdownRef, candidateOrdinal: 0 },
-      };
-      toolCalls.push({ name: 'retailops_submit_analysis_draft', input: args });
-      response = messageSse({
-        type: 'tool', name: 'retailops_submit_analysis_draft', id: 'toolu-submit-action', args,
-      }, ordinal);
+        const args = {
+          disposition: 'ACTION_PROPOSED',
+          rationale: '合成协议验证：引用受信临期测算候选形成待审批草案。',
+          uncertainties: ['价格与成本来自 SIMULATED fixture。'],
+          resultRefs: [productRef, batchRef, markdownRef],
+          proposal: { resultRef: markdownRef, candidateOrdinal: 0 },
+        };
+        toolCalls.push({ name: 'retailops_submit_analysis_draft', input: args });
+        response = messageSse({ type: 'tool', name: 'retailops_submit_analysis_draft', id: 'toolu-submit-action', args }, ordinal);
       }
     } else {
       response = messageSse({ type: 'text', text: 'SYNTHETIC_RETAIL_ANALYSIS_COMPLETE' }, ordinal);
@@ -527,30 +531,30 @@ test('formal Product API recovers native evidence and persists synthetic NO_ACTI
   fs.chmodSync(path.dirname(barrierPath), 0o700);
   fs.writeFileSync(barrierPath, JSON.stringify({
     sessionId,
-    submitCallId: 'toolu-submit-draft',
-    expectedResultCallId: 'toolu-read-batch',
+    submitCallId: 'toolu-submit-no-action',
+    expectedResultCallId: 'toolu-read-batch-no-action',
   }), { mode: 0o600 });
-  const barrier = waitForAnalysisRecoveryBarrier(child!, sessionId, 'toolu-submit-draft');
+  const barrier = waitForAnalysisRecoveryBarrier(child!, sessionId, 'toolu-submit-no-action');
   const message = await request('/api/messages', 'POST', {
     chatJid: jid,
     agentId: sessionId,
     requestId: randomUUID(),
-    content: 'Synthetic contract check. Read the authorized Batch facts, create an explicit NO_ACTION draft, then report completion.',
+    content: 'Synthetic contract check. Inspect the non-expiring authorized product and batch facts, verify the missing demand window is unavailable, create a NO_ACTION draft from current evidence, then report completion.',
     followUpBehavior: 'queue',
   });
   expect(message.status).toBe(200);
   expect(message.body.runtime).toBe('pi-durable');
   const barrierMessage = await barrier;
   expect(barrierMessage.recoveredResult).toEqual({
-    callId: 'toolu-read-batch',
+    callId: 'toolu-read-batch-no-action',
     toolName: 'retailops_get_batch',
   });
-  expect(capturedRequests).toHaveLength(3);
+  expect(capturedRequests).toHaveLength(4);
   expect(providerActive.size).toBe(0);
   const partialLedger = JSON.parse(fs.readFileSync(
     path.join(root, 'data', 'db', 'retailops', 'retail-06', 'model-budgets', 'instance.json'), 'utf8',
   )) as { calls: { state: string }[] };
-  expect(partialLedger.calls).toHaveLength(3);
+  expect(partialLedger.calls).toHaveLength(4);
   expect(partialLedger.calls.every((call) => call.state === 'confirmed')).toBe(true);
 
   // The prior Batch Tool Result was read from the native Pi Durable checkpoint.
@@ -569,7 +573,7 @@ test('formal Product API recovers native evidence and persists synthetic NO_ACTI
     return snapshot.status === 200 && snapshot.body.inputs?.some((input: { state: string }) => input.state === 'completed');
   });
 
-  expect(capturedRequests).toHaveLength(4);
+  expect(capturedRequests).toHaveLength(5);
   const visibleTools = capturedRequests[0]!.tools.map((tool: { name: string }) => tool.name).sort();
   expect(visibleTools).toEqual([
     'retailops_estimate_demand',
@@ -578,7 +582,19 @@ test('formal Product API recovers native evidence and persists synthetic NO_ACTI
     'retailops_measure_markdown',
     'retailops_submit_analysis_draft',
   ]);
-  expect(toolCalls.slice(0, 2).map((call) => call.name)).toEqual([
+  const submitSchema = capturedRequests[0]!.tools.find(
+    (tool: { name: string }) => tool.name === 'retailops_submit_analysis_draft',
+  )!.input_schema;
+  expect(submitSchema.type).toBe('object');
+  expect(submitSchema.anyOf).toBeUndefined();
+  expect(submitSchema.oneOf).toBeUndefined();
+  expect(submitSchema.properties.disposition.enum).toEqual(['NO_ACTION', 'ACTION_PROPOSED']);
+  expect(submitSchema.properties.proposal.type).toBe('object');
+  expect(submitSchema.required).not.toContain('proposal');
+  expect(submitSchema.required).toEqual(expect.arrayContaining(['disposition', 'rationale', 'uncertainties', 'resultRefs']));
+  expect(toolCalls.slice(0, 4).map((call) => call.name)).toEqual([
+    'retailops_get_product',
+    'retailops_get_batch',
     'retailops_estimate_demand',
     'retailops_submit_analysis_draft',
   ]);
@@ -589,15 +605,35 @@ test('formal Product API recovers native evidence and persists synthetic NO_ACTI
     const revisions = database.prepare('SELECT payload FROM draft_revisions').all() as { payload: string }[];
     expect(drafts).toHaveLength(1);
     expect(revisions).toHaveLength(1);
-    expect(JSON.parse(drafts[0]!.payload)).toMatchObject({ status: 'DRAFTED', operationIds: [], analysisDecision: { disposition: 'NO_ACTION' } });
+    expect(JSON.parse(drafts[0]!.payload)).toMatchObject({
+      status: 'DRAFTED', operationIds: [],
+      inputSnapshot: { batchIds: [analysisNonExpiringBatchFixture.id] },
+      analysisDecision: { disposition: 'NO_ACTION' },
+    });
     const revision = JSON.parse(revisions[0]!.payload);
-    expect(revision).toMatchObject({ initialStatus: 'DRAFTED', content: { operations: [], analysisDecision: { disposition: 'NO_ACTION' } } });
+    expect(revision.canonicalDigest).toBe(
+      calculateDraftRevisionDigest(revision.contractVersion, revision.content),
+    );
+    expect(revision).toMatchObject({
+      initialStatus: 'DRAFTED',
+      content: {
+        operations: [],
+        inputSnapshot: { batchIds: [analysisNonExpiringBatchFixture.id] },
+        analysisDecision: { disposition: 'NO_ACTION' },
+      },
+    });
     expect(revision.trace).toMatchObject({ sessionId, taskId: expect.stringMatching(/^submission-\d+$/u) });
-    expect(revision.trace.toolCallIds).toEqual(expect.arrayContaining(['toolu-read-batch', 'toolu-submit-draft']));
-    expect(revision.content.analysisDecision.evidenceBindings[0]).toMatchObject({
+    expect(revision.trace.toolCallIds).toEqual(expect.arrayContaining([
+      'toolu-read-product-no-action', 'toolu-read-batch-no-action', 'toolu-submit-no-action',
+    ]));
+    expect(revision.content.analysisDecision.evidenceBindings.map((binding: { toolCallId: string }) => binding.toolCallId).sort())
+      .toEqual(['toolu-read-batch-no-action', 'toolu-read-product-no-action'].sort());
+    expect(revision.content.analysisDecision.evidenceBindings.find(
+      (binding: { toolCallId: string }) => binding.toolCallId === 'toolu-read-batch-no-action',
+    )).toMatchObject({
       sessionId, taskId: revision.trace.taskId, submissionId: expect.any(Number),
       generationTaskId: expect.any(Number), toolTaskId: expect.any(Number),
-      toolCallId: 'toolu-read-batch', resultRef: expect.any(String),
+      toolCallId: 'toolu-read-batch-no-action', resultRef: expect.any(String),
     });
     expect(database.prepare('SELECT id FROM operations').all()).toHaveLength(0);
   } finally {
@@ -620,11 +656,14 @@ test('formal Product API recovers native evidence and persists synthetic NO_ACTI
   expect(capturedRequests, JSON.stringify(capturedRequests.map((request, index) => ({
     index: index + 1,
     tail: request.messages?.slice(-2),
-  }))).slice(-12000)).toHaveLength(8);
+  }))).slice(-12000)).toHaveLength(10);
   expect(providerFixtureErrors, providerFixtureErrors.join(' ')).toEqual([]);
   expect(toolCalls.map((call) => call.name)).toEqual([
+    'retailops_get_product',
+    'retailops_get_batch',
     'retailops_estimate_demand',
     'retailops_submit_analysis_draft',
+    'retailops_get_product',
     'retailops_get_batch',
     'retailops_measure_markdown',
     'retailops_submit_analysis_draft',
@@ -649,25 +688,30 @@ test('formal Product API recovers native evidence and persists synthetic NO_ACTI
       calculateDraftRevisionDigest(actionRevision.contractVersion, actionRevision.content),
     );
     expect(actionRevision.content.inputSnapshot).toMatchObject({
+      id: 'snapshot-retailops-r23-simulated-2026-12-03',
       productIds: [analysisProductFixture.id],
       batchIds: [analysisBatchFixture.id],
       policyId: analysisPolicyFixture.id,
       policyRevision: analysisPolicyFixture.revision,
     });
-    expect(actionRevision.content.evidenceDigests).toEqual([{
-      evidenceId: analysisEvidenceFixture.id,
-      canonicalDigest: canonicalSha256(analysisEvidenceFixture),
-    }]);
+    expect(actionRevision.content.evidenceDigests).toEqual([
+      { evidenceId: analysisProductEvidenceFixture.id, canonicalDigest: canonicalSha256(analysisProductEvidenceFixture) },
+      { evidenceId: analysisBatchEvidenceFixture.id, canonicalDigest: canonicalSha256(analysisBatchEvidenceFixture) },
+      { evidenceId: analysisPolicyEvidenceFixture.id, canonicalDigest: canonicalSha256(analysisPolicyEvidenceFixture) },
+    ]);
     expect(actionRevision.content.analysisDecision.evidenceBindings.map(
       (binding: { toolCallId: string }) => binding.toolCallId,
-    ).sort()).toEqual(['toolu-measure-markdown', 'toolu-read-non-expiring-batch']);
+    ).sort()).toEqual([
+      'toolu-measure-markdown', 'toolu-read-batch-action', 'toolu-read-product-action',
+    ].sort());
     expect(actionRevision.content.analysisDecision.operationBindings).toMatchObject([{
       candidateOrdinal: 0,
       resultRef: expect.any(String),
       toolCallId: 'toolu-measure-markdown',
     }]);
     expect(actionRevision.trace.toolCallIds).toEqual(expect.arrayContaining([
-      'toolu-read-non-expiring-batch',
+      'toolu-read-product-action',
+      'toolu-read-batch-action',
       'toolu-measure-markdown',
       'toolu-submit-action',
     ]));
@@ -680,7 +724,7 @@ test('formal Product API recovers native evidence and persists synthetic NO_ACTI
     completedScenarios.close();
   }
   const ledger = JSON.parse(fs.readFileSync(path.join(root, 'data', 'db', 'retailops', 'retail-06', 'model-budgets', 'instance.json'), 'utf8')) as { calls: { state: string; usage?: { output: number } }[] };
-  expect(ledger.calls).toHaveLength(8);
+  expect(ledger.calls).toHaveLength(10);
   expect(ledger.calls.every((call) => call.state === 'confirmed')).toBe(true);
-  expect(ledger.calls.reduce((total, call) => total + (call.usage?.output ?? 0), 0)).toBe(960);
+  expect(ledger.calls.reduce((total, call) => total + (call.usage?.output ?? 0), 0)).toBe(1_200);
 }, 60_000);

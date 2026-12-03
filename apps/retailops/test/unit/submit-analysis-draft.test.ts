@@ -21,6 +21,10 @@ import type { SubmitAnalysisDraftDependencies, TrustedAnalysisToolResult } from 
 import {
   analysisBatchFixture,
   analysisEvidenceFixture,
+  analysisProductEvidenceFixture,
+  analysisBatchEvidenceFixture,
+  analysisNonExpiringBatchEvidenceFixture,
+  analysisPolicyEvidenceFixture,
   analysisPolicyFixture,
   analysisProductFixture,
   analysisScopeFixture,
@@ -51,7 +55,12 @@ function setup() {
     drafts: new SqliteDraftRepository(database),
     operations: new SqliteOperationRepository(database),
   };
-  repositories.evidence.save(analysisEvidenceFixture);
+  for (const evidence of [
+    analysisProductEvidenceFixture,
+    analysisBatchEvidenceFixture,
+    analysisNonExpiringBatchEvidenceFixture,
+    analysisPolicyEvidenceFixture,
+  ]) repositories.evidence.save(evidence);
   repositories.products.save(analysisProductFixture);
   repositories.batches.save(analysisBatchFixture);
   repositories.policies.save(analysisPolicyFixture);
@@ -96,9 +105,15 @@ function trustedResult(input: {
       toolName: input.toolName,
       resultDigest: digestAnalysis(input.result),
       argumentsDigest: digest('b'),
-      evidenceIds: input.evidenceIds ?? [analysisEvidenceFixture.id],
+      evidenceIds: input.evidenceIds ?? (
+        input.toolName === 'retailops_get_batch'
+          ? [analysisProductEvidenceFixture.id, analysisBatchEvidenceFixture.id]
+          : input.toolName === 'retailops_measure_markdown'
+            ? [analysisBatchEvidenceFixture.id, analysisPolicyEvidenceFixture.id]
+            : [analysisProductEvidenceFixture.id]
+      ),
       sourceKinds: ['SIMULATED'],
-      observedAt: [analysisEvidenceFixture.observedAt],
+      observedAt: [analysisProductEvidenceFixture.observedAt],
       freshness: 'CURRENT',
     },
     argumentsDigest: digest('b'),
@@ -107,10 +122,17 @@ function trustedResult(input: {
 }
 
 function seedBatchRead(dependencies: ReturnType<typeof setup>['dependencies'], overrides: Record<string, unknown> = {}) {
-  const evidenceItem = {
-    id: analysisEvidenceFixture.id,
-    sourceKind: analysisEvidenceFixture.sourceKind,
-    observedAt: analysisEvidenceFixture.observedAt,
+  const productEvidenceItem = {
+    id: analysisProductEvidenceFixture.id,
+    sourceKind: analysisProductEvidenceFixture.sourceKind,
+    observedAt: analysisProductEvidenceFixture.observedAt,
+    ageDays: 1,
+    freshness: 'CURRENT',
+  };
+  const batchEvidenceItem = {
+    id: analysisBatchEvidenceFixture.id,
+    sourceKind: analysisBatchEvidenceFixture.sourceKind,
+    observedAt: analysisBatchEvidenceFixture.observedAt,
     ageDays: 1,
     freshness: 'CURRENT',
   };
@@ -120,8 +142,8 @@ function seedBatchRead(dependencies: ReturnType<typeof setup>['dependencies'], o
     batch: analysisBatchFixture,
     sellability: { status: 'ELIGIBLE', reason: 'BEFORE_EXPIRY_AND_QUALITY_PASS' },
     provenance: {
-      batch: { status: 'AVAILABLE', items: [evidenceItem] },
-      product: { status: 'AVAILABLE', items: [evidenceItem] },
+      batch: { status: 'AVAILABLE', items: [batchEvidenceItem] },
+      product: { status: 'AVAILABLE', items: [productEvidenceItem] },
     },
     freshnessRule: { basis: 'evidence.observedAt', maxAgeDays: 7 },
     ...overrides,
@@ -151,6 +173,100 @@ const noActionCommand = {
 };
 
 describe('RETAIL-06 controlled analysis Draft submission', () => {
+  it('uses entity-specific Evidence IDs within one canonical SIMULATED snapshot and rejects cross-snapshot input', () => {
+    const fixtureEvidence = [
+      analysisProductEvidenceFixture,
+      analysisBatchEvidenceFixture,
+      analysisNonExpiringBatchEvidenceFixture,
+      analysisPolicyEvidenceFixture,
+    ];
+    expect(new Set(fixtureEvidence.map((evidence) => evidence.id)).size).toBe(4);
+    expect(new Set(fixtureEvidence.map((evidence) => evidence.snapshotId))).toEqual(
+      new Set([fixtureEvidence[0]!.snapshotId]),
+    );
+    expect(fixtureEvidence.every((evidence) => evidence.sourceKind === 'SIMULATED')).toBe(true);
+
+    const context = setup();
+    const batch = seedBatchRead(context.dependencies);
+    const foreignPolicyEvidence = {
+      ...analysisPolicyEvidenceFixture,
+      id: 'evidence-retailops-r23-policy-foreign-snapshot',
+      snapshotId: 'snapshot-retailops-r23-foreign',
+    };
+    context.repositories.evidence.save(foreignPolicyEvidence);
+    const policy = {
+      ...analysisPolicyFixture,
+      id: 'policy-retailops-r23-foreign-snapshot',
+      revision: 'policy-r23-foreign-v1',
+      evidenceIds: [foreignPolicyEvidence.id],
+    };
+    context.repositories.policies.save(policy);
+    const foreignScope = {
+      ...analysisScopeFixture,
+      policyId: policy.id,
+      policyRevision: policy.revision,
+    };
+    context.dependencies.scope = foreignScope;
+    const rawInput = createRetailOpsValidationMarkdownSnapshot({
+      batch: analysisBatchFixture as any,
+      policy: policy as any,
+      asOf: { basis: 'DATE_ONLY', value: '2026-12-02', timeZone: 'UTC' },
+      signal: new AbortController().signal,
+      authorizedScope: {
+        productId: foreignScope.productId,
+        batchId: foreignScope.batchId,
+        policyId: foreignScope.policyId,
+        policyRevision: foreignScope.policyRevision,
+      },
+    });
+    const calculation = calculateMarkdownCandidates(rawInput);
+    const markdown = trustedResult({
+      resultRef: 'result-cross-snapshot-markdown',
+      toolCallId: 'tool-cross-snapshot-markdown',
+      toolName: 'retailops_measure_markdown',
+      evidenceIds: [analysisBatchEvidenceFixture.id, foreignPolicyEvidence.id],
+      result: {
+        status: 'PROPOSAL',
+        result: calculation,
+        businessApproval: 'REQUIRED',
+        executionAuthority: 'NONE',
+        dataClassification: 'SIMULATED',
+        sourceKinds: ['SIMULATED'],
+      },
+    });
+    context.dependencies.trustedResults.set(markdown.binding.resultRef, markdown);
+
+    expect(() => submitAnalysisDraft({
+      disposition: 'ACTION_PROPOSED',
+      rationale: 'Cross-snapshot Evidence must never become a trusted decision.',
+      uncertainties: ['Deterministic negative test.'],
+      resultRefs: [batch.binding.resultRef, markdown.binding.resultRef],
+      proposal: { resultRef: markdown.binding.resultRef, candidateOrdinal: calculation.candidates[0]!.inputOrdinal },
+    }, context.dependencies)).toThrow('Evidence records do not share one canonical source snapshot');
+    expect(context.database.prepare('SELECT id FROM drafts').all()).toHaveLength(0);
+    expect(context.database.prepare('SELECT id FROM operations').all()).toHaveLength(0);
+    expect(context.database.prepare('SELECT draft_id FROM draft_revisions').all()).toHaveLength(0);
+  });
+
+  it('rejects the historical malformed submit arguments before any persistence', () => {
+    const malformedArguments = [
+      {},
+      {
+        disposition: 'ACTION_PROPOSED',
+        rationale: 'Historical real-provider argument shape.',
+        uncertainties: 'missing required array shape',
+        resultRefs: ['result-batch', 'result-markdown'],
+        proposal: { resultRef: 'result-markdown', candidateOrdinal: 0 },
+      },
+    ];
+    for (const rawCommand of malformedArguments) {
+      const context = setup();
+      expect(() => submitAnalysisDraft(rawCommand, context.dependencies)).toThrow();
+      expect(context.database.prepare('SELECT id FROM drafts').all()).toHaveLength(0);
+      expect(context.database.prepare('SELECT id FROM operations').all()).toHaveLength(0);
+      expect(context.database.prepare('SELECT draft_id FROM draft_revisions').all()).toHaveLength(0);
+    }
+  });
   it('persists an immutable NO_ACTION revision in DRAFTED and cannot enter approval lifecycle', () => {
     const context = setup();
     seedBatchRead(context.dependencies);
@@ -169,6 +285,29 @@ describe('RETAIL-06 controlled analysis Draft submission', () => {
       trace: { taskId, sessionId, toolCallIds: ['approval-attempt'] },
     })).toThrow('NO_ACTION Drafts remain DRAFTED');
     expect(context.dependencies.authorize).toHaveBeenCalledTimes(2);
+  });
+
+  it('denies Draft persistence when authorization is absent or revoked during the transaction', () => {
+    const initiallyDenied = setup();
+    seedBatchRead(initiallyDenied.dependencies);
+    initiallyDenied.dependencies.authorize = vi.fn(() => { throw new Error('analysis permission denied'); });
+    expect(() => submitAnalysisDraft(noActionCommand, initiallyDenied.dependencies)).toThrow('analysis permission denied');
+    expect(initiallyDenied.database.prepare('SELECT id FROM drafts').all()).toHaveLength(0);
+    expect(initiallyDenied.database.prepare('SELECT id FROM operations').all()).toHaveLength(0);
+    expect(initiallyDenied.database.prepare('SELECT draft_id FROM draft_revisions').all()).toHaveLength(0);
+
+    const revokedBeforeCommit = setup();
+    seedBatchRead(revokedBeforeCommit.dependencies);
+    let authorizeCalls = 0;
+    revokedBeforeCommit.dependencies.authorize = vi.fn(() => {
+      authorizeCalls += 1;
+      if (authorizeCalls === 2) throw new Error('analysis permission revoked before commit');
+    });
+    expect(() => submitAnalysisDraft(noActionCommand, revokedBeforeCommit.dependencies))
+      .toThrow('analysis permission revoked before commit');
+    expect(revokedBeforeCommit.database.prepare('SELECT id FROM drafts').all()).toHaveLength(0);
+    expect(revokedBeforeCommit.database.prepare('SELECT id FROM operations').all()).toHaveLength(0);
+    expect(revokedBeforeCommit.database.prepare('SELECT draft_id FROM draft_revisions').all()).toHaveLength(0);
   });
 
   it('replays an identical idempotency key without duplicate Drafts and rejects changed input', () => {
@@ -229,8 +368,8 @@ describe('RETAIL-06 controlled analysis Draft submission', () => {
     const staleContext = setup();
     const stale = seedBatchRead(staleContext.dependencies, {
       provenance: {
-        batch: { status: 'AVAILABLE', items: [{ id: analysisEvidenceFixture.id, sourceKind: 'SIMULATED', observedAt: analysisEvidenceFixture.observedAt, ageDays: 1, freshness: 'STALE' }] },
-        product: { status: 'AVAILABLE', items: [{ id: analysisEvidenceFixture.id, sourceKind: 'SIMULATED', observedAt: analysisEvidenceFixture.observedAt, ageDays: 1, freshness: 'CURRENT' }] },
+        batch: { status: 'AVAILABLE', items: [{ id: analysisBatchEvidenceFixture.id, sourceKind: 'SIMULATED', observedAt: analysisBatchEvidenceFixture.observedAt, ageDays: 1, freshness: 'STALE' }] },
+        product: { status: 'AVAILABLE', items: [{ id: analysisProductEvidenceFixture.id, sourceKind: 'SIMULATED', observedAt: analysisProductEvidenceFixture.observedAt, ageDays: 1, freshness: 'CURRENT' }] },
       },
     });
     staleContext.dependencies.trustedResults.set(stale.binding.resultRef, stale);
@@ -324,6 +463,12 @@ describe('RETAIL-06 controlled analysis Draft submission', () => {
       policy: analysisPolicyFixture as any,
       asOf: { basis: 'DATE_ONLY', value: '2026-12-02', timeZone: 'UTC' },
       signal: new AbortController().signal,
+      authorizedScope: {
+        productId: analysisScopeFixture.productId,
+        batchId: analysisScopeFixture.batchId,
+        policyId: analysisScopeFixture.policyId,
+        policyRevision: analysisScopeFixture.policyRevision,
+      },
     });
     const calculation = calculateMarkdownCandidates(rawInput);
     const markdownResult = {
@@ -418,6 +563,12 @@ describe('RETAIL-06 controlled analysis Draft submission', () => {
       policy: analysisPolicyFixture as any,
       asOf: { basis: 'DATE_ONLY', value: '2026-12-02', timeZone: 'UTC' },
       signal: new AbortController().signal,
+      authorizedScope: {
+        productId: analysisScopeFixture.productId,
+        batchId: analysisScopeFixture.batchId,
+        policyId: analysisScopeFixture.policyId,
+        policyRevision: analysisScopeFixture.policyRevision,
+      },
     });
     const calculation = calculateMarkdownCandidates(rawInput);
     const markdown = trustedResult({

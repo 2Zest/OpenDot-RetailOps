@@ -231,3 +231,47 @@ RETAIL-06 继续 IN_PROGRESS，不标记 DONE，不解锁 #28。
 - 第六个模型请求超时且缺少 Provider usage，Product Input 最终为 `failed/MODEL_ACCOUNTING_UNCERTAIN`，Submission 9 为 `unanswered`。账本记录该请求为 `uncertain`，诊断码 `timeout`、`usage_missing`，预估输入 20,195 Token、预留输出 2,048 Token；Native Conversation 中只留有未完整的 `retailops_submit_analysis_draft` 工具调用片段，没有对应 Tool Task 或最终回复。任务由 12 个 Generation/Tool Tasks 组成，全部为终态；没有点击 UI“重试”。
 - 本次新增 5 笔 confirmed：累计 usage 为 input 3,708、cache-read 12,288、output 3,011 Token。当前实例账本总计 12 confirmed、1 uncertain、0 reserved、0 dispatched；confirmed 用量为 input 11,343（含 cache-read 29,312，共计 40,655/64,000）和 output 6,415/16,384 Token。请求上限 14，尚有 1 个名义额度，但存在 uncertain 记录，预算 fail-closed，不能继续使用。费用仍为 `UNKNOWN`；没有重置账本或新增模型请求。
 - 非临期任务未启动。临期场景没有形成有效草案，N3 保持 `PARTIAL`；N4–N6 未完成，Issue 不标 DONE，#28 不解锁。下一步需先对 SIMULATED fixture 的 canonical snapshot 一致性提出最小修订并通过合成产品入口验证；保留本次失败输入、工具结果、uncertain 账本和未知费用，不从 UI 重试。
+
+
+### J. R23 合成验收前置检查（2026-12-03）
+
+本轮只使用本地合成 Anthropic Messages Provider，不发送真实模型请求，不追加或重置任何预算，也未写入隔离实例的历史账本。
+
+#### P0-1：业务快照 Evidence 契约
+
+- 更新后的 SIMULATED fixture 使用 canonical snapshot `snapshot-retailops-r23-simulated-2026-12-03`。商品、临期批次、非临期批次和政策分别使用独立 Evidence ID；均保留各自实体 Evidence 引用，属于同一 snapshot。临期批次到期日为 `2026-12-08`，非临期批次到期日为 `2027-06-30`，业务日期为 `2026-12-02`。
+- 正向测试使用真实 Product/Batch/Policy Repository 保存这些实体与 Evidence；临期 ACTION_PROPOSED 校验商品、批次、政策三组 Evidence 的 canonical digest 与 snapshot ID。负向测试把政策 Evidence 放入另一 snapshot，草案提交返回 `Evidence records do not share one canonical source snapshot`，Draft、Operation、Revision 均为零。生产快照一致性校验未放宽。
+
+#### P0-2：Anthropic Tool Schema 与历史参数回归
+
+- `retailops_submit_analysis_draft` 的 Pi 参数定义改为顶层 `Object`，`disposition` 为 `NO_ACTION` / `ACTION_PROPOSED` 显式枚举，`proposal` 为可选对象。业务端仍由严格 Zod 判别联合校验，不接受额外字段、不合法 disposition 或缺失的 ACTION proposal。
+- Product Runtime 合成集成测试捕获了实际发送给 Provider 的 Anthropic Messages JSON 请求体，断言 `input_schema` 顶层为 Object、没有 `anyOf`/`oneOf`、disposition 枚举值准确、proposal 未列为必填字段。它证明 Pi SDK 生成的线上请求 schema 形状，不代表真实 DeepSeek 调用。
+- 回归覆盖历史失败形状 `{}` 及 `ACTION_PROPOSED` 中 `uncertainties` 被传成字符串；两者均在写入前拒绝，Draft、Operation、Revision 不产生。
+
+#### P0-3：正式 Product Runtime 合成双场景
+
+- 通过正式 `/api/messages` Product Runtime、Node Durable、限定 RetailOps 工具集、正式 Profile、同一 Store/SKU/Product/Policy 授权和独立近/远期 Batch scope 运行完整合成链。Provider 是脚本化合成服务；预设工具序列仅用于协议与产品集成控制，不作为模型自主规划证据。
+- 非临期链读取商品与非临期批次，收到缺失需求窗口的 `DATA_SOURCE_UNAVAILABLE` 后提交 `NO_ACTION`。在草案工具提交前中断隔离服务，再以相同 SQLite、Session、Submission 原生恢复已持久化的 Batch Tool Result；无已完成读取重复执行，最终 Draft 与 Revision 均为 `DRAFTED`，Operations 为零。
+- 临期链读取商品、临期批次，调用 SIMULATED markdown 测算并引用 ordinal 0 的合法候选，提交 `ACTION_PROPOSED`。最终 Draft、Operation、Revision 在同一产品事务链持久化；Operation 保持 `PROPOSED`，Revision 保持 `DRAFTED`，Evidence digests 与 canonical revision digest 核对通过。
+- 两条链共享同一 snapshot；无审批或价格执行能力暴露。可见工具仍仅限四个 RetailOps 只读工具及受控草案提交工具。合成账本 10/10 请求 confirmed；这只是测试账本，和历史真实账本分离。
+
+#### P0-4：不确定历史账本只读核验
+
+- 历史隔离实例仍为 12 笔 confirmed、1 笔 uncertain、0 笔 reserved/dispatched。confirmed 输入预算口径 40,655/64,000（其中输入 11,343、cache-read 29,312）、输出 6,415/16,384；费用继续 `UNKNOWN`。
+- uncertain 请求因超时、未取得 usage，预约输入 20,195、输出 2,048；该条保持 uncertain，不能推导成零用量或零费用。本轮没有改变其账本记录。
+- 只读检查 `src/personal-agent/durable-validation-budget.ts`：预约入口在存在非 confirmed 调用时 fail-closed；结算仅接受 `dispatched`，并只能落为 confirmed 或 uncertain；代码中没有针对 uncertain 的计量核对、终结或人工对账入口。仓库内其他 `resolveUncertain...` 属于 channel outbox，不适用于模型预算账本。现有机制不足以合法解除该门禁；不得改写 ledger 或通过新实例绕过。真实调用保持 BLOCKED，后续需由主控另行决定可审计的对账/终结策略及是否授权新验收。
+
+#### R23 工程验证
+
+| 命令 | 退出码 | 结果 |
+|---|---:|---|
+| `npm --prefix apps/retailops run typecheck` | 0 | 通过 |
+| `npm --prefix apps/retailops test -- --run --reporter=dot` | 0 | 23 个文件、221/221 通过 |
+| `npm test -- --run tests/retailops-analysis-runtime.test.ts` | 0 | 1 个文件、2/2 通过；含捕获 Provider 请求 schema 及 Product Runtime 双场景 |
+| `npm run build` | 0 | 根项目与 RetailOps 编译通过 |
+| `npm run typecheck` | 0 | 根与 personal-agent 类型检查通过 |
+| `npm run build:all` | 1 | backend 与 Web build 成功；Agent Runner 在原有 `container/agent-runner/src/runtime/pi/pi-runtime.ts:209` 仍报 TS2322，Pi AI 版本类型重复冲突；该路径未修改，属于 R20 以来记录的固定基线失败 |
+| `npm run docs:check` | 0 | 303 个 Markdown 文件通过 |
+| `git diff --check` | 0 | 通过 |
+
+本轮未运行根全量测试，R20 已记录的根全量固定失败保持原样，不宣称全量通过。真实临期 ACTION_PROPOSED 与非临期 NO_ACTION 均未完成；RETAIL-06 / #27 仍为 IN_PROGRESS，N3 保持 `PARTIAL`，#28 不解锁。
