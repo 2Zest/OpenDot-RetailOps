@@ -306,3 +306,15 @@ RETAIL-06 继续 IN_PROGRESS，不标记 DONE，不解锁 #28。
 全量失败保持原样。9 个失败测试与本报告固定基线对照中记录的 Hono 路由导入、跨进程/IPC 时序、Pocket 子进程文案及 RetailOps 日期窗口签名相同；RetailOps 日期窗口仍是 `retailops-product-tools.test.ts` 期望 `DATA_SOURCE_UNAVAILABLE`、实得 `INVALID_ARGUMENTS`。本轮没有重跑固定基线全量套件，因此引用既有对照证据，不声称本轮做了新基线复测；没有修改失败测试、断言或相关运行逻辑。
 
 此阶段仅证明 R24 预算门禁和合成 Product Runtime 预检通过。新隔离 worktree、实例、Provider、SIMULATED 数据部署及实际业务日期 freshness 检查尚待完成；没有发送任何真实模型请求。临期与非临期真实决策仍未验收，N3 保持 `PARTIAL`。
+
+
+### M. R24 隔离快照部署与合成产品入口预检（2026-12-03）
+
+- 代码分支 `feat/retail-06` 当前 HEAD 为 `97c75054b54f69e7ec4bcfa1bcd07fd06c235e32`。R24 真实验收运行于独立 worktree `/home/szz_user/projects/OpenDot-RetailOps-R24-final-batch`，同一源码 SHA，Node v24.22.3、npm 11.19.1、Git 2.43.0、WSL2 Linux x86_64。未使用 Windows `node_modules`。
+- R24 服务 `127.0.0.1:39484` 仅监听 loopback；`GET /api/health` 返回 healthy。Provider 配置页面仍在初始管理员步骤，`/api/auth/status` 为 `initialized=false`。本次没有创建真实模型账本，也没有发送任何 Provider 请求。旧实例 39483 与旧账本未触碰。
+- 新隔离数据根为 worktree 内的 `data/`（目录权限 0700）；RetailOps 数据库 `data/retailops/retailops.sqlite` 权限 0600，SHA-256 `82074c4109f81cf704479fdd8c324d63be7555bab8838f944cdcc0257d58d519`。旧批次 ledger SHA-256 仍为 `723633adfe0b0107490b8d567d9146dfef2fbc3d1740b959f010478c46b2e1ae`；R24 ledger 当前为 NOT_CREATED。
+- 使用已批准的 FreshRetailNet 固定快照原始目录 `/mnt/d/workSpace/codeAgent/OpenDot-RetailOps-02/data/retail-02/freshretailnet-c374e85975c82816c495acfa904cc55ab14a47d3-2026-11-27-01`，并通过正式 `importPublicHistory` 用例导入新隔离 SQLite。revision `c374e85975c82816c495acfa904cc55ab14a47d3`；train 6,660 行 / 74 SKU / 2024-03-28 至 2024-06-25，SHA-256 `4b1f0c5922d54b991eca9cef3b7a5cb98f1878097cd320fbe6f2af44b6a5e005`；eval 518 行 / 74 SKU / 2024-06-26 至 2024-07-02，SHA-256 `0934c95835208fdd32938ba3e4b69b7c4389d6eca5f4560e0b648866c3bb47d2`。查询回读共 7,178 行。该历史数据是固定公开历史快照，不代表当前门店实况或实体销量。
+- 同一 R24 canonical snapshot `snapshot-retailops-r24-simulated-2026-12-03` 下写入商品、临期批次、非临期批次和政策；四者分别绑定独立 Evidence ID，均标记 SIMULATED，观测时间为 2026-12-03。授权 scope 固定为 store 0 / SKU 4 / 单一商品与政策及两个批次。业务日期 2026-12-03，临期批次到期 2026-12-08，非临期批次到期 2027-06-30；库存守恒为实物 8 = 不可售 1 + 可售 6 + 预留 1。按仓储读取的实际 fixture 与 Evidence 做排序 canonical SHA-256 得到 `743d8600a39af38064363070247e74a51a2c8eeda51fc011ad881f20f5266377`。
+- 在该实例数据库和 scope 上执行无模型的确定性工具预检：商品及两个批次均 FOUND；固定历史需求估算 COMPLETED，完整 90/90 天样本，值语义为 `PROVIDER_NORMALIZED_SALE_AMOUNT`；临期及非临期 SIMULATED 测算均返回一个候选，ordinal 0 为 CALCULATED；store 1 的需求读取被拒绝为 OUT_OF_SCOPE。此处为受控工具层直接调用，不作为模型或 Product Runtime 证据。
+- 另运行临时合成 Product Runtime 集成预检：以 R24 实际 RetailOps SQLite 的副本启动正式 Node Durable Product API，由脚本化 Anthropic SSE Provider 驱动 NO_ACTION 与 ACTION_PROPOSED 两条产品链；检查到固定历史需求结果、归一化金额语义、DRAFTED Revision、ACTION 的 PROPOSED Operation 及 canonical digest，未触发审批或价格执行。此 Provider 预设了工具调用序列，**只证明产品协议、授权、写入与持久化控制，不证明真实模型自主规划**。临时测试首次失败是临时断言仍只列出两个 NO_ACTION Evidence binding；加入本场景显式引用的 Demand binding 后重跑通过：1 项通过、另 1 项因名称过滤跳过，退出码 0。源 R24 数据库 SHA-256 测试前后均为 `82074c4109f81cf704479fdd8c324d63be7555bab8838f944cdcc0257d58d519`。脱敏日志保存在隔离 worktree `data/logs/retail-06-r24-synthetic-product-preflight.log`；临时 harness 未提交。
+- R24 真实验收仍 BLOCKED，等待用户在 loopback UI 完成专用管理员和 DeepSeek Provider 配置，并将单次模型输出上限设为已批准的 2,048 Token。配置前不启动分析模式、不创建预算预约、不发送消息。后续真实任务仍需模型自主选择路径并通过原授权工具；合成结果不能替代该验收。
