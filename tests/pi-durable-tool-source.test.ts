@@ -46,6 +46,7 @@ test.each(['followUp', 'steer'] as const)(
       firstFailed = reject;
     });
     const sources: ProductToolSource[] = [];
+    const toolCallIds: string[] = [];
     const generations: Awaited<
       ReturnType<PiDurableRuntimeAdapter['productGenerationSource']>
     >[] = [];
@@ -67,6 +68,7 @@ test.each(['followUp', 'steer'] as const)(
           throw error;
         }
         sources.push(source);
+        toolCallIds.push(api.callId);
         if (args.label === 'first') {
           firstSeen(source);
           await hold;
@@ -217,6 +219,36 @@ test.each(['followUp', 'steer'] as const)(
           ? ['first-request', 'second-request']
           : ['second-request'],
       );
+      if (mode === 'followUp') {
+        let readAuthorizationChecks = 0;
+        allowed = false;
+        const completed = await adapter.completedProductToolResults(
+          conversationId,
+          Number(first.id),
+          [toolCallIds[0]!],
+          () => { readAuthorizationChecks++; },
+        );
+        expect(readAuthorizationChecks).toBe(2);
+        expect(completed).toMatchObject([{
+          conversationId,
+          submissionId: Number(first.id),
+          callId: toolCallIds[0],
+          toolName: tool.name,
+          outputText: 'NATIVE_SOURCE_BOUND',
+        }]);
+        let revokedReadChecks = 0;
+        await expect(adapter.completedProductToolResults(
+          conversationId,
+          Number(first.id),
+          [toolCallIds[0]!],
+          () => {
+            revokedReadChecks++;
+            if (revokedReadChecks === 2) throw new Error('completed result read authority revoked');
+          },
+        )).rejects.toThrow('completed result read authority revoked');
+        expect(revokedReadChecks).toBe(2);
+        allowed = true;
+      }
       for (const generation of generations) {
         expect(generation.taskId).toBe(generation.generationTaskId);
         expect(generation.attempt).toBeGreaterThan(0);

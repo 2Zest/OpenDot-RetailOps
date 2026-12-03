@@ -3,7 +3,7 @@
 日期：2026-12-03
 Issue：[#28 RETAIL-08｜独立风控审查](https://github.com/2Zest/OpenDot-RetailOps/issues/28)
 分支：feat/retail-08 → develop/retailops
-状态：N0 已批准；N1–N4 合成及正式 Product API/Handoff 验收通过；真实 Reviewer Handoff 未完成（工具读取受阻）；N5 定向回归通过、全量根测试未完成；N6 更新现有 PR #106 待主控 Review。
+状态：N0 已批准；N1–N4 合成 Product API/Handoff 验收通过；真实 Reviewer Handoff 仍未完成，首次真实读取受阻，修复后未重跑真实模型；N5 build/typecheck 与相关定向回归通过，全量根测试未完成；N6 更新现有 PR #106 待主控 Review。
 
 ## 1. 目标与边界
 
@@ -68,7 +68,7 @@ R27 批准并实施 v4 migration；原 v3 migration 与历史事件保持不变�
 | N1 协议 | 固定身份、输入摘要、规则版本、可信时间、发现码、终态。 | 严格 Schema；模型异常意见不改变宿主结果。 |
 | N2 确定性复核 | 校验产品、批次、库存、Expiry、Quality、Evidence 来源/时效、Policy ID/revision、计算结果与 Operation 候选价格。 | 合法 ACTION 可 PASS；折扣/最低贡献违规、过期、质量异常、Evidence 缺失/失效均阻断。 |
 | N3 生命周期 | 原生 DraftRevision Repository 持久化回执，绑定原 Revision，幂等、原子提交。 | Digest 篡改或 Revision 变化拒绝；拒绝/失败/超时不进 AWAITING_MANAGER；NO_ACTION 不可执行；事务失败无半成品。 |
-| N4 产品入口 | 独立 Analyst/Reviewer Profile、Session、Grant 经正式 Product API 与原 Handoff 验证。 | 合成 Provider 验收 PASS；真实 Provider Handoff 已运行但读取冻结草案时被宿主阻断，故真实风控审查 BLOCKED，不能以 Handoff/模型任务完成态代替审查成功。 |
+| N4 产品入口 | 独立 Analyst/Reviewer Profile、Session、Grant 经正式 Product API 与原 Handoff 验证。 | 合成 Provider PASS；新增来源状态为 blocked 的持久结果读取回归 PASS。首次真实 Reviewer Handoff 曾被来源 Session 门禁阻断；修复后未重复真实请求，真实审查仍 BLOCKED/PARTIAL。 |
 | N5 回归 | 包级 build/typecheck/test、产品 Handoff 定向测试、docs 与 diff 检查，核对基线失败。 | 不改旧断言；真实与合成证据分开记录。 |
 | N6 Review | 验收矩阵与独立 PR #28。 | 未合并前 Issue 保持 OPEN/REVIEW；真实模型需另行申请预算。 |
 
@@ -140,5 +140,11 @@ N0 未启动服务、未访问 Provider、未触碰运行数据库、未调用�
 - 原生 Pi 记录显示 Reviewer 两次调用 `retailops_read_risk_review_draft`，两次 Tool Result 均为宿主错误 `Durable Session is blocked`；`retailops_submit_risk_review` 调用次数为 0。模型最终明确拒绝在未读到证据时提交意见。Handoff 的 `completed` 仅表示模型任务返回了答复，不表示风险审查通过。
 - 只读核验确认来源 Analyst Session 的 Product Input 和原生 Submission 已完成，所需原生 Tool Result 已持久化，但来源 Product Runtime 当前为 `blocked`。当前 `product-runtime.ts` 的 Reviewer `loadTrustedResults` 在读取已完成结果前调用 `this.authorize(sourceSessionId)`；`authorize()` 对 `blocked` 来源 Session 直接拒绝。因此 Reviewer 在恢复可信结果前被阻断，尚未进入确定性复核或模型意见持久化。
 - RetailOps DraftRevision 未新增 Risk Review Event，状态仍为 `DRAFTED`；唯一 Operation 仍为 `PROPOSED`。没有经理审批、价格执行或其他业务副作用。旧失败记录、Session、原生结果与预算记录均保留。
-- 真实 Reviewer N4 结论：**BLOCKED/PARTIAL**；不能标记 Issue DONE。最小后续修复需要在不恢复/重启来源 Agent 的前提下，为**同一所有者、固定 Draft/Revision/Digest、已完成 Submission、精确 Tool Call ID 集合**提供受限的只读来源校验；仍需逐项校验持久结果和摘要，不能简单移除来源权限校验。该变化影响执行授权边界，尚未实施，需主控确认后再改源码。
+- 真实 Reviewer N4 结论：**BLOCKED/PARTIAL**；不能标记 Issue DONE。最小后续修复需要在不恢复/重启来源 Agent 的前提下，为**同一所有者、固定 Draft/Revision/Digest、已完成 Submission、精确 Tool Call ID 集合**提供受限的只读来源校验；仍需逐项校验持久结果和摘要，不能简单移除来源权限校验。该变化影响执行授权边界；本节后续记录用户批准后的最小修复及合成验证，真实 Provider 尚未复测。
 - 一次性 Grant 的 3 次请求上限已用尽；记录显示其时间上限为 2026-12-03 12:11:53 UTC，且当前实现未提供单独撤销该 Grant 的用户操作入口。未直接修改数据库、未创建替代 Grant；Grant 到期后失效。
+
+- 用户批准后，最小修复已加入现有 PR：`completedProductToolResults` 接收宿主提供的 task-scoped 只读授权检查，并在原生读取前后复核；Reviewer 侧只允许同一 owner 的独立 Product Session、相同会话、已完成 Product Input/Submission、冻结 Draft/Revision/Digest 与精确 Tool Call ID。来源检查复用原 `authorize()` 的 Host 权限、活跃所有者、Workspace 与 Provider 指纹校验；唯一例外是来源状态 `blocked` 可用于读取已完成结果，不恢复或重启 Agent。普通 Session 的 `authorize()` 与 Reviewer Grant/模型工具集合均未放宽。
+- 合成产品入口现在先将 Analyst 来源 Runtime 标为 `blocked`，再完成独立 Reviewer Handoff；风险回执仍只能由当前 Reviewer 的受限工具产生，测试同时确认来源保持 `blocked`。Pi Durable 单元测试核对只读授权在读取前后执行；读取期间授权撤销时结果不返回。
+- 最终工程验证：`npm run build` PASS；`npm run typecheck` PASS；`npm test -- --run tests/pi-durable-tool-source.test.ts tests/retailops-risk-review-handoff.test.ts tests/product-runtime-http.test.ts tests/bot-handoff-two-role-http.test.ts tests/bot-handoffs.test.ts` 5 个文件、30/30 PASS。`npm run docs:check` 与 `git diff --check` 在本次文档更新后复核。全量根测试仍未运行完成，沿用 N5 PARTIAL，不宣称全绿。
+- 首轮新增 adapter 回归曾对 `steer` 多输入 Submission 触发既有“一次精确 Submission 仅含一个 UserEntry”的范围拒绝；未放宽该边界。只读授权断言限定在单输入 `followUp` Submission，原 `steer` source-binding 两项仍通过，最终相关套件 30/30。
+- 不再使用 39485 或其他真实 Provider。真实失败、3/3 已用请求、Token usage 与 UNKNOWN 费用维持原记录；未修改隔离服务数据库。真实 N4 仍待后续独立授权预算与复验，当前一次性 Grant 到期前的请求上限已耗尽。

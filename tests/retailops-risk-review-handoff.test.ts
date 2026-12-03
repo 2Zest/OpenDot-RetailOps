@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import Database from 'better-sqlite3';
 import { once } from 'node:events';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -218,7 +219,7 @@ afterEach(async () => {
   providerFailureAt = null;
 });
 
-test('risk-review Grant is exact and isolated Analysis plus Reviewer Handoff persists a deterministic review (synthetic Provider)', async () => {
+test('risk-review Handoff reads a completed blocked source without resuming it and persists a deterministic review (synthetic Provider)', async () => {
   const capabilities = ['retailops_read_risk_review_draft', 'retailops_submit_risk_review'];
   expect(BotRuntimeGrantSchema.safeParse({
     expected_revision: 1, expected_member_revision: 1, runtime_kind: 'node-durable',
@@ -435,6 +436,16 @@ test('risk-review Grant is exact and isolated Analysis plus Reviewer Handoff per
     const runtime = await response.json() as any;
     return runtime.inputs?.some((input: any) => input.state === 'completed') ?? false;
   });
+  const messagesDatabase = new Database(path.join(fixtureRoot, 'data', 'db', 'messages.db'));
+  try {
+    const blocked = messagesDatabase.prepare(
+      "UPDATE product_session_runtimes SET state='blocked',revision=revision+1 WHERE session_id=? AND state='ready'",
+    ).run(sourceSessionId);
+    expect(blocked.changes).toBe(1);
+  } finally {
+    messagesDatabase.close();
+  }
+  expect((await call(sourceRuntime)).status).not.toBe(200);
   expect(requests).toHaveLength(5);
   expect(providerErrors).toEqual([]);
 
@@ -519,6 +530,13 @@ test('risk-review Grant is exact and isolated Analysis plus Reviewer Handoff per
     });
     expect(receipt.reviewer.sessionId).not.toBe(sourceSessionId);
     expect(receipt.modelOpinion.authority).toBe('NON_AUTHORITATIVE');
+    const sourceState = new Database(path.join(fixtureRoot, 'data', 'db', 'messages.db'));
+    try {
+      expect(sourceState.prepare('SELECT state FROM product_session_runtimes WHERE session_id=?')
+        .get(sourceSessionId)).toEqual({ state: 'blocked' });
+    } finally {
+      sourceState.close();
+    }
     const transitions = events.filter((event) =>
       event.kind === 'DRAFT_STATUS_TRANSITIONED' && event.payload.includes('AWAITING_MANAGER'));
     expect(transitions).toHaveLength(1);

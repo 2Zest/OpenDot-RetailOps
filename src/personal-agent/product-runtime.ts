@@ -1494,8 +1494,22 @@ export class ProductRuntimeService {
   }
 
   authorize(sessionId: string, actorId?: string) {
+    return this.authorizeRuntimeSession(sessionId, actorId, false);
+  }
+
+  private authorizeCompletedResultSource(sessionId: string, ownerId: string) {
+    return this.authorizeRuntimeSession(sessionId, ownerId, true);
+  }
+
+  private authorizeRuntimeSession(
+    sessionId: string,
+    actorId: string | undefined,
+    allowBlockedCompletedRead: boolean,
+  ) {
     const runtime = requireProductRuntime(sessionId, actorId);
-    if (runtime.runtime_kind !== 'pi-durable' || runtime.state === 'blocked')
+    if (runtime.runtime_kind !== 'pi-durable'
+      || (runtime.state === 'blocked' && !allowBlockedCompletedRead)
+      || (allowBlockedCompletedRead && !['ready', 'blocked'].includes(runtime.state)))
       throw new ProductRuntimeConflict('Durable Session is blocked');
     const group = getRegisteredGroup(runtime.workspace_jid);
     const user = getUserById(runtime.owner_user_id);
@@ -2659,7 +2673,7 @@ export class ProductRuntimeService {
             if (!productInput) throw new Error('RETAILOPS_RISK_REVIEW_PRODUCT_INPUT_BINDING_MISSING');
             return { ...binding, productInputId: productInput.id };
           };
-          const loadTrustedResults = async (): Promise<ReadonlyMap<string, TrustedRiskReviewToolResult>> => {
+          const loadTrustedResults = async (verify: () => void): Promise<ReadonlyMap<string, TrustedRiskReviewToolResult>> => {
             const frozen = revisions.findRevisionByDraftIdAndNumber(
               riskReviewTarget.draftId,
               riskReviewTarget.revision,
@@ -2675,18 +2689,66 @@ export class ProductRuntimeService {
               || new Set(bindings.map((item) => item.toolCallId)).size !== bindings.length)
               throw new Error('RETAILOPS_RISK_REVIEW_SOURCE_BINDINGS_INVALID');
             const sourceSessionId = bindings[0]!.sessionId;
-            if (sourceSessionId === sessionId
-              || this.authorize(sourceSessionId).owner_user_id !== sessionHandoff.owner_user_id)
+            const sourceRuntime = this.authorizeCompletedResultSource(sourceSessionId, sessionHandoff.owner_user_id);
+            const sourceIsStandalone = !groupSessionOrigin(sourceSessionId)
+              && !handoffForProductSession(sourceSessionId)
+              && !memberSessionLease(sourceSessionId)
+              && !isGoalProductSession(sourceSessionId);
+            if (sourceSessionId === sessionId || !sourceIsStandalone
+              || sourceRuntime.owner_user_id !== sessionHandoff.owner_user_id
+              || sourceRuntime.runtime_kind !== 'pi-durable'
+              || sourceRuntime.goal_id !== null
+              || sourceRuntime.conversation_id === null
+              || !['ready', 'blocked'].includes(sourceRuntime.state))
               throw new Error('RETAILOPS_RISK_REVIEW_SOURCE_OWNER_MISMATCH');
             // Deliberately do not call owner(sourceSessionId): opening it could resume an unrelated task.
             const sourceOwnerPromise = this.owners.get(sourceSessionId);
             if (!sourceOwnerPromise) throw new Error('RETAILOPS_RISK_REVIEW_SOURCE_SESSION_NOT_ACTIVE');
             const sourceOwner = await sourceOwnerPromise;
-            if (sourceOwner.closing) throw new Error('RETAILOPS_RISK_REVIEW_SOURCE_SESSION_CLOSING');
+            if (sourceOwner.closing || sourceOwner.conversationId !== sourceRuntime.conversation_id)
+              throw new Error('RETAILOPS_RISK_REVIEW_SOURCE_SESSION_CLOSING');
+            const submissionId = bindings[0]!.submissionId;
+            const authorizeCompletedSourceRead = () => {
+              verify();
+              const currentHandoff = assertBotHandoffAuthority(sessionId, {
+                execute: true,
+                tool: RETAILOPS_READ_RISK_REVIEW_DRAFT_TOOL,
+              });
+              const currentSource = this.authorizeCompletedResultSource(sourceSessionId, sessionHandoff.owner_user_id);
+              const currentInput = listProductInputs(sourceSessionId).find(
+                (input) => input.submission_id === submissionId,
+              );
+              const currentRevision = revisions.findRevisionByDraftIdAndNumber(
+                riskReviewTarget.draftId,
+                riskReviewTarget.revision,
+              );
+              if (!currentHandoff || currentHandoff.id !== sessionHandoff.id
+                || currentHandoff.session_id !== sessionId
+                || currentHandoff.owner_user_id !== sessionHandoff.owner_user_id
+                || currentHandoff.target_bot_id !== RETAILOPS_RISK_REVIEW_PROFILE_ID
+                || currentSource.owner_user_id !== sessionHandoff.owner_user_id
+                || currentSource.runtime_kind !== 'pi-durable'
+                || currentSource.conversation_id !== sourceOwner.conversationId
+                || !['ready', 'blocked'].includes(currentSource.state)
+                || currentSource.goal_id !== null
+                || groupSessionOrigin(sourceSessionId)
+                || handoffForProductSession(sourceSessionId)
+                || memberSessionLease(sourceSessionId)
+                || isGoalProductSession(sourceSessionId)
+                || !currentInput || currentInput.state !== 'completed'
+                || currentInput.submission_id !== submissionId
+                || !currentRevision
+                || currentRevision.canonicalDigest !== riskReviewTarget.canonicalDigest
+                || !equalRiskBinding(currentRevision.content.analysisDecision?.evidenceBindings, bindings)
+                || this.owners.get(sourceSessionId) !== sourceOwnerPromise
+                || sourceOwner.closing)
+                throw new Error('RETAILOPS_RISK_REVIEW_COMPLETED_SOURCE_AUTHORITY_CHANGED');
+            };
             const records = await sourceOwner.adapter.completedProductToolResults(
               sourceOwner.conversationId,
-              bindings[0]!.submissionId,
+              submissionId,
               bindings.map((item) => item.toolCallId),
+              authorizeCompletedSourceRead,
             );
             if (records.length !== bindings.length)
               throw new Error('RETAILOPS_RISK_REVIEW_SOURCE_RESULT_SET_INCOMPLETE');
@@ -2739,7 +2801,7 @@ export class ProductRuntimeService {
               const verifyTool = await authorizeTool(RETAILOPS_READ_RISK_REVIEW_DRAFT_TOOL, api);
               verifyTool();
               await reviewerTaskBinding(api, RETAILOPS_READ_RISK_REVIEW_DRAFT_TOOL);
-              const trustedResults = await loadTrustedResults();
+              const trustedResults = await loadTrustedResults(verifyTool);
               verifyTool();
               const dossier = readFrozenDraftForReview(
                 riskReviewTarget,
@@ -2779,7 +2841,7 @@ export class ProductRuntimeService {
                   readCalls.push(prior.callId);
               }
               if (readCalls.length === 0) throw new Error('RETAILOPS_RISK_REVIEW_READ_RESULT_REQUIRED');
-              const trustedResults = await loadTrustedResults();
+              const trustedResults = await loadTrustedResults(verifyTool);
               verifyTool();
               const input = retailOpsRiskReviewSubmitInputSchema.parse(args);
               const result = reviewFrozenDraft({

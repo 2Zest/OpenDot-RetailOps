@@ -731,13 +731,16 @@ export class PiDurableRuntimeAdapter {
 
   /**
    * Read only the already committed successful tool results cited by one exact
-   * completed Submission. This does not activate or resume a Harness. Callers
-   * must hold the existing active, authorized owner for the source Session.
+   * completed Submission. This does not activate or resume a Harness. The
+   * caller must supply a current, task-scoped authorization check binding this
+   * conversation, Submission and exact Tool Call IDs; it is checked before and
+   * after the native read so a blocked source Session is never reactivated.
    */
   async completedProductToolResults(
     id: ConversationId,
     submissionId: number,
     expectedToolCallIds: readonly string[],
+    authorizeRead: () => void | Promise<void>,
   ): Promise<readonly ProductToolResultRecord[]> {
     if (!this.active) throw new Error('Completed Product result reads require an active owner');
     if (!Number.isSafeInteger(submissionId) || submissionId <= 0
@@ -745,7 +748,7 @@ export class PiDurableRuntimeAdapter {
       || expectedToolCallIds.some((callId) => typeof callId !== 'string' || callId.length < 1 || callId.length > 128)
       || new Set(expectedToolCallIds).size !== expectedToolCallIds.length)
       throw new Error('Completed Product result binding is invalid');
-    await this.authorizeConversation(id, 'read');
+    await authorizeRead();
     const settled = await this.storage.submission(submissionId as SubmissionId, BACKGROUND_CONTEXT);
     if (!settled || settled.conversationId !== id || settled.type !== 'input' || settled.status !== 'done'
       || !Number.isSafeInteger(Number(settled.entry)) || !Number.isSafeInteger(Number(settled.answer)))
@@ -845,7 +848,7 @@ export class PiDurableRuntimeAdapter {
     if (records.length !== expectedToolCallIds.length
       || expectedToolCallIds.some((callId) => records.filter((item) => item.callId === callId).length !== 1))
       throw new Error('A cited native Tool Result is missing or ambiguous');
-    await this.authorizeConversation(id, 'read');
+    await authorizeRead();
     const after = await this.storage.submission(submissionId as SubmissionId, BACKGROUND_CONTEXT);
     if (!after || after.conversationId !== settled.conversationId || after.status !== settled.status
       || after.type !== settled.type || after.entry !== settled.entry || after.answer !== settled.answer
