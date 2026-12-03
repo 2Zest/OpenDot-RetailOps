@@ -219,6 +219,15 @@ RETAIL-06 继续 IN_PROGRESS，不标记 DONE，不解锁 #28。
 - 现有启动恢复判断会比较最新 pending message 与 recovery notice。此次 run-failure 晚于 system-recover notice；再次启动是否会重新排队尚未安全验证。因此当前不重启服务、不发送新的真实任务、不删除或改写旧输入/消息/账本，也不通过直接编辑数据库、竞速 stop 请求或 NODE_ENV=test 绕过。
 - 需要先确认一种不会重放旧 Submission、不会删除历史且能安全终结该 pending conversation input 的既有产品操作。此运行路径已构成 N3 阻塞；非临期场景未运行，Issue 仍 IN_PROGRESS，不解锁 #28。
 
-### G.1 最新预算状态
+### G.1 请求额度更新后的预算状态（R21 临期续测前）
 
 同一账本已按批准更新至最多 14 次请求，当前仍为 7 笔 confirmed、剩余 7 次；输入额度余 39,341，输出额度余 12,980，单次最多 2,048、零重试。此次 cap 更新未改写调用历史或用量，真实验收下一步仍需先验证隔离实例恢复路径；费用 UNKNOWN，验收继续 PARTIAL。
+
+### I. R21 新临期任务真实运行结果（2026-12-03）
+
+- 使用原隔离实例 `127.0.0.1:39483`、固定 DeepSeek `deepseek-flash` / Anthropic Messages 配置及原 `retail-06` 账本。新建 Node Durable Session `02f9957d-322b-41fb-9f55-5803c65b51c3`（Conversation 1），只提交一条针对合成授权商品 `product-r19-analysis-fixture`、批次 `batch-r19-near-expiry` 的临期分析任务。Product Input `569fd29b-40b8-4bb5-b181-fe779877b64a`、Request `773a5d7d-c21e-4f86-92a5-1d8aa1e2a7d1`、原生 Submission 9。
+- 模型实际自主选择了 `retailops_get_product` 与 `retailops_get_batch`；两项 Tool Result 均成功。随后模型选择 `retailops_measure_markdown`，返回 `PROPOSAL`、`SIMULATED`，有效候选 ordinal 0 为 `CALCULATED` 且 `hardRulesPassed=true`。本次未由测试程序注入工具调用顺序。
+- 模型随后尝试调用受控草案工具。首次请求缺少必需字段，第二次参数仍不符合 Schema；第三次 `ACTION_PROPOSED` 参数包含三个当前任务结果引用和 ordinal 0，但服务端拒绝：`SOURCE_MISMATCH` / “Evidence records do not share one canonical source snapshot”。只读核对发现当前合成商品、批次、政策 Evidence 分别绑定 `snapshot-r19-product`、`snapshot-r19-batch-near`、`snapshot-r19-policy`；草案提交要求这些必需 Evidence 属于同一 canonical snapshot。安全校验未放宽，Draft/Operation/Revision 计数均为 0，没有审批或价格执行副作用。
+- 第六个模型请求超时且缺少 Provider usage，Product Input 最终为 `failed/MODEL_ACCOUNTING_UNCERTAIN`，Submission 9 为 `unanswered`。账本记录该请求为 `uncertain`，诊断码 `timeout`、`usage_missing`，预估输入 20,195 Token、预留输出 2,048 Token；Native Conversation 中只留有未完整的 `retailops_submit_analysis_draft` 工具调用片段，没有对应 Tool Task 或最终回复。任务由 12 个 Generation/Tool Tasks 组成，全部为终态；没有点击 UI“重试”。
+- 本次新增 5 笔 confirmed：累计 usage 为 input 3,708、cache-read 12,288、output 3,011 Token。当前实例账本总计 12 confirmed、1 uncertain、0 reserved、0 dispatched；confirmed 用量为 input 11,343（含 cache-read 29,312，共计 40,655/64,000）和 output 6,415/16,384 Token。请求上限 14，尚有 1 个名义额度，但存在 uncertain 记录，预算 fail-closed，不能继续使用。费用仍为 `UNKNOWN`；没有重置账本或新增模型请求。
+- 非临期任务未启动。临期场景没有形成有效草案，N3 保持 `PARTIAL`；N4–N6 未完成，Issue 不标 DONE，#28 不解锁。下一步需先对 SIMULATED fixture 的 canonical snapshot 一致性提出最小修订并通过合成产品入口验证；保留本次失败输入、工具结果、uncertain 账本和未知费用，不从 UI 重试。
