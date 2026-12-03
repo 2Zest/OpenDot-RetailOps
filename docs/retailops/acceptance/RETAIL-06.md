@@ -284,3 +284,25 @@ RETAIL-06 继续 IN_PROGRESS，不标记 DONE，不解锁 #28。
 - 固定源码当前只为 retail-06 提供 14 次 / 64,000 输入 / 16,384 输出 / 2,048 单次输出上限，未发现受支持的实例级限额覆盖。用现有限额创建 R24 账本会超过用户授权边界，因此本轮没有创建新预算账本、没有启动新实例、没有注入 Provider、没有发起模型请求。
 - 现有 R23 SIMULATED 夹具的业务日期为 2026-12-02、数据观察日为 2026-12-01；商品、临期批次、非临期批次及政策拥有独立 Evidence ID，并属于同一 canonical snapshot。临期批次到期日 2026-12-08，非临期批次到期日 2027-06-30。这是已通过的合成产品入口输入，不代表已部署至新的 R24 隔离实例；新实例部署和按实际业务日期的 freshness 校验仍待完成。
 - 继续执行需增加一个固定限额的 retail-06-r24 专属命名空间：仅该明确命名空间可用 12 / 96,000 / 24,576 / 2,048 限额，独立账本和配置指纹；既有 retail-06 限额、旧账本和普通会话语义保持不变。该方案不是通用可调额度或对账系统。当前因共享预算安全门禁尚未支持此范围，R24 真实验收保持 BLOCKED；需确认该最小、专属的实现范围后才能继续。
+
+### L. R24 专属预算门禁实现与回归（2026-12-03）
+
+- 用户确认上述最小实现范围。新增固定预算命名空间 `retail-06-r24`：12 次请求、96,000 累计输入 Token、24,576 累计输出 Token、单次 2,048 输出 Token。普通 `retail-06` 限额仍为 14 / 64,000 / 16,384 / 2,048。
+- 只有 Linux Node Durable 的 RetailOps Analysis mode 可配置 `MINICLAW_RETAILOPS_ANALYSIS_BUDGET_NAMESPACE=retail-06-r24`；未知值、该变量脱离 Analysis mode 均拒绝配置。预算指纹包含 namespace 与固定 Provider 身份。R24 与默认 namespace 在同一实例内绑定到相同账本文件路径，namespace/Provider 配置切换会因指纹不一致而 fail-closed；R24 运行数据目录将由独立 worktree 隔离，绝不复用旧实例数据目录。
+- 定向测试覆盖配置拒绝、R24 精确额度和越界、12 次/24,576 输出、累计输入超限、namespace 切换后账本身份拒绝，以及正式 Product Runtime 在两个合成场景中经 R24 namespace 预约和结算。定向结果 21/21 通过；该合成测试不证明真实模型自主规划。
+
+#### R24 实现回归结果
+
+| 命令 | 退出码 | 实际结果 |
+|---|---:|---|
+| `npm test -- --run tests/durable-validation-budget.test.ts tests/retailops-analysis-runtime.test.ts` | 0 | 2 个文件，21/21 通过 |
+| `npm run build` | 0 | 根构建通过 |
+| `npm run typecheck` | 0 | 根与 personal-agent 类型检查通过 |
+| `npm --prefix apps/retailops test -- --run --reporter=dot` | 0 | 23 个文件，221/221 通过 |
+| `npm run build:all` | 1 | Backend/Web 构建成功；Agent Runner 原有 `container/agent-runner/src/runtime/pi/pi-runtime.ts:209` TS2322 Pi AI 类型冲突。本轮未修改该路径或依赖；构建生成的图标差异已还原 |
+| `npm test -- --run --reporter=dot` | 1 | 581 个文件：556 通过、12 失败、13 跳过；4,020 项：3,967 通过、9 失败、44 跳过 |
+| `npm run docs:check`、`git diff --check` | 0 | 通过；详见最终提交回执 |
+
+全量失败保持原样。9 个失败测试与本报告固定基线对照中记录的 Hono 路由导入、跨进程/IPC 时序、Pocket 子进程文案及 RetailOps 日期窗口签名相同；RetailOps 日期窗口仍是 `retailops-product-tools.test.ts` 期望 `DATA_SOURCE_UNAVAILABLE`、实得 `INVALID_ARGUMENTS`。本轮没有重跑固定基线全量套件，因此引用既有对照证据，不声称本轮做了新基线复测；没有修改失败测试、断言或相关运行逻辑。
+
+此阶段仅证明 R24 预算门禁和合成 Product Runtime 预检通过。新隔离 worktree、实例、Provider、SIMULATED 数据部署及实际业务日期 freshness 检查尚待完成；没有发送任何真实模型请求。临期与非临期真实决策仍未验收，N3 保持 `PARTIAL`。

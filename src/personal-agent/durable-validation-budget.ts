@@ -10,6 +10,10 @@ import {
   RETAILOPS_ANALYSIS_MAX_OUTPUT_PER_REQUEST,
   RETAILOPS_ANALYSIS_MAX_OUTPUT_TOKENS,
   RETAILOPS_ANALYSIS_MAX_REQUESTS,
+  RETAILOPS_ANALYSIS_R24_MAX_INPUT_TOKENS,
+  RETAILOPS_ANALYSIS_R24_MAX_OUTPUT_PER_REQUEST,
+  RETAILOPS_ANALYSIS_R24_MAX_OUTPUT_TOKENS,
+  RETAILOPS_ANALYSIS_R24_MAX_REQUESTS,
 } from './durable-validation-policy.js';
 import type {
   ModelRequestAdmission,
@@ -19,9 +23,11 @@ import type {
 } from './metered-model-api.js';
 
 type CallState = 'reserved' | 'dispatched' | 'confirmed' | 'uncertain';
-export type DurableValidationBudgetNamespace = '00b-02v' | 'retail-04' | 'retail-06';
+export type DurableValidationBudgetNamespace = '00b-02v' | 'retail-04' | 'retail-06' | 'retail-06-r24';
 type BudgetLimits = { readonly requests: number; readonly input: number; readonly output: number; readonly outputPerRequest: number };
 function budgetLimits(namespace: DurableValidationBudgetNamespace): BudgetLimits {
+  if (namespace === 'retail-06-r24')
+    return { requests: RETAILOPS_ANALYSIS_R24_MAX_REQUESTS, input: RETAILOPS_ANALYSIS_R24_MAX_INPUT_TOKENS, output: RETAILOPS_ANALYSIS_R24_MAX_OUTPUT_TOKENS, outputPerRequest: RETAILOPS_ANALYSIS_R24_MAX_OUTPUT_PER_REQUEST };
   return namespace === 'retail-06'
     ? { requests: RETAILOPS_ANALYSIS_MAX_REQUESTS, input: RETAILOPS_ANALYSIS_MAX_INPUT_TOKENS, output: RETAILOPS_ANALYSIS_MAX_OUTPUT_TOKENS, outputPerRequest: RETAILOPS_ANALYSIS_MAX_OUTPUT_PER_REQUEST }
     : { requests: DURABLE_VALIDATION_MAX_REQUESTS, input: DURABLE_VALIDATION_MAX_INPUT_TOKENS, output: DURABLE_VALIDATION_MAX_OUTPUT_TOKENS, outputPerRequest: DURABLE_VALIDATION_MAX_OUTPUT_PER_REQUEST };
@@ -79,6 +85,7 @@ const BUDGET_NAMESPACES: readonly DurableValidationBudgetNamespace[] = [
   '00b-02v',
   'retail-04',
   'retail-06',
+  'retail-06-r24',
 ];
 
 class BudgetDiagnosticError extends Error {
@@ -133,7 +140,11 @@ function ledgerPaths(
   storeDir: string,
   namespace: DurableValidationBudgetNamespace,
 ) {
-  const root = path.resolve(storeDir, 'retailops', namespace);
+  // R24 gets a fresh project data directory and a batch-bound fingerprint.
+  // Reusing the retail-06 file path makes a namespace switch within that
+  // instance fail closed instead of silently starting another empty ledger.
+  const pathNamespace = namespace === 'retail-06-r24' ? 'retail-06' : namespace;
+  const root = path.resolve(storeDir, 'retailops', pathNamespace);
   const directories = [
     path.dirname(root),
     root,

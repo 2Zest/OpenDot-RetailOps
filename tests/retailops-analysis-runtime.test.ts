@@ -62,7 +62,22 @@ const validAnalysisEnv = {
 
 test('RetailOps Analysis admission fails closed and prompt-injected tools cannot extend the exact allowlist', () => {
   expect(retailOpsAnalysisConfig({}, 'linux')).toBeUndefined();
-  expect(retailOpsAnalysisConfig(validAnalysisEnv, 'linux')?.scope).toEqual(analysisScopeFixture);
+  const legacyConfig = retailOpsAnalysisConfig(validAnalysisEnv, 'linux')!;
+  expect(legacyConfig.scope).toEqual(analysisScopeFixture);
+  expect(legacyConfig.budgetNamespace).toBe('retail-06');
+  const r24Config = retailOpsAnalysisConfig({
+    ...validAnalysisEnv,
+    MINICLAW_RETAILOPS_ANALYSIS_BUDGET_NAMESPACE: 'retail-06-r24',
+  }, 'linux')!;
+  expect(r24Config.budgetNamespace).toBe('retail-06-r24');
+  expect(r24Config.budgetFingerprint).not.toBe(legacyConfig.budgetFingerprint);
+  expect(() => retailOpsAnalysisConfig({
+    ...validAnalysisEnv,
+    MINICLAW_RETAILOPS_ANALYSIS_BUDGET_NAMESPACE: 'retail-06-r25',
+  }, 'linux')).toThrow('budget namespace configuration rejected');
+  expect(() => retailOpsAnalysisConfig({
+    MINICLAW_RETAILOPS_ANALYSIS_BUDGET_NAMESPACE: 'retail-06-r24',
+  }, 'linux')).toThrow('requires analysis mode');
   expect(() => retailOpsAnalysisConfig({ ...validAnalysisEnv, MINICLAW_DURABLE_RUNTIME: 'false' }, 'linux'))
     .toThrow('requires Linux Node Durable');
   expect(() => retailOpsAnalysisConfig({ ...validAnalysisEnv, MINICLAW_RETAILOPS_READ_STORE_IDS: '7,8' }, 'linux'))
@@ -270,7 +285,12 @@ function messageSse(input: { type: 'tool'; name: string; id: string; args: Recor
   return packets.join('');
 }
 
-async function start(analysis?: { providerId: string; baseUrl: string; scopes?: readonly Record<string, unknown>[] }) {
+async function start(analysis?: {
+  providerId: string;
+  baseUrl: string;
+  scopes?: readonly Record<string, unknown>[];
+  budgetNamespace?: 'retail-06-r24';
+}) {
   let listening = false;
   child = spawn(process.execPath, [
     '--import', path.join(repository, 'tests/helpers/announce-listening.mjs'),
@@ -297,6 +317,9 @@ async function start(analysis?: { providerId: string; baseUrl: string; scopes?: 
         MINICLAW_RETAILOPS_ANALYSIS_MODEL_ID: 'fixture-analysis-model',
         MINICLAW_RETAILOPS_ANALYSIS_API: 'anthropic-messages',
         MINICLAW_RETAILOPS_ANALYSIS_BASE_URL: analysis.baseUrl,
+        ...(analysis.budgetNamespace
+          ? { MINICLAW_RETAILOPS_ANALYSIS_BUDGET_NAMESPACE: analysis.budgetNamespace }
+          : {}),
         MINICLAW_RETAILOPS_ANALYSIS_TEST_BARRIER_CONFIG: path.join(
           root, 'data', 'db', 'retailops', 'retail-06', 'test-barriers', 'recovery.json',
         ),
@@ -377,7 +400,7 @@ function seedRetailOpsData() {
   }
 }
 
-test('formal Product API recovers native evidence and persists synthetic NO_ACTION and ACTION_PROPOSED drafts', async () => {
+test('formal Product API uses the isolated R24 ledger across synthetic NO_ACTION and ACTION_PROPOSED tasks', async () => {
   expect(analysisScopeFixture.policyId).not.toBe('r11-simulated-policy');
   expect(analysisScopeFixture.policyRevision).not.toBe('r11-simulated-policy');
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'retailops-analysis-http-'));
@@ -511,7 +534,7 @@ test('formal Product API recovers native evidence and persists synthetic NO_ACTI
   old.kill('SIGTERM');
   await closed;
   child = undefined;
-  await start({ providerId, baseUrl });
+  await start({ providerId, baseUrl, budgetNamespace: 'retail-06-r24' });
 
   const groupsResponse = await request('/api/groups');
   expect(groupsResponse.status).toBe(200);
@@ -553,7 +576,21 @@ test('formal Product API recovers native evidence and persists synthetic NO_ACTI
   expect(providerActive.size).toBe(0);
   const partialLedger = JSON.parse(fs.readFileSync(
     path.join(root, 'data', 'db', 'retailops', 'retail-06', 'model-budgets', 'instance.json'), 'utf8',
-  )) as { calls: { state: string }[] };
+  )) as { configFingerprint: string; calls: { state: string }[] };
+  const expectedR24Config = retailOpsAnalysisConfig({
+    ...validAnalysisEnv,
+    MINICLAW_RETAILOPS_ANALYSIS_SCOPE: undefined,
+    MINICLAW_RETAILOPS_ANALYSIS_SCOPES: JSON.stringify([
+      analysisScopeFixture,
+      analysisNonExpiringScopeFixture,
+    ]),
+    MINICLAW_RETAILOPS_ANALYSIS_PROVIDER_ID: providerId,
+    MINICLAW_RETAILOPS_ANALYSIS_MODEL_ID: 'fixture-analysis-model',
+    MINICLAW_RETAILOPS_ANALYSIS_BASE_URL: baseUrl,
+    MINICLAW_RETAILOPS_ANALYSIS_BUDGET_NAMESPACE: 'retail-06-r24',
+  }, 'linux')!;
+  expect(partialLedger.configFingerprint).toBe(expectedR24Config.budgetFingerprint);
+  expect(fs.existsSync(path.join(root, 'data', 'db', 'retailops', 'retail-06-r24'))).toBe(false);
   expect(partialLedger.calls).toHaveLength(4);
   expect(partialLedger.calls.every((call) => call.state === 'confirmed')).toBe(true);
 
@@ -566,7 +603,7 @@ test('formal Product API recovers native evidence and persists synthetic NO_ACTI
   await interruptedClosed;
   child = undefined;
   fs.unlinkSync(barrierPath);
-  await start({ providerId, baseUrl });
+  await start({ providerId, baseUrl, budgetNamespace: 'retail-06-r24' });
 
   await waitFor(async () => {
     const snapshot = await request(runtimeUrl);

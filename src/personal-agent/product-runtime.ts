@@ -1577,7 +1577,7 @@ export class ProductRuntimeService {
             configFingerprint: analysisConfig?.budgetFingerprint ?? runtime.config_fingerprint,
             modelId: model.modelId,
             request,
-            ledgerNamespace: analysisScope ? 'retail-06' : validationScope ? 'retail-04' : '00b-02v',
+            ledgerNamespace: analysisConfig?.budgetNamespace ?? (validationScope ? 'retail-04' : '00b-02v'),
           });
         }
         if (memberSessionLease(sessionId)) {

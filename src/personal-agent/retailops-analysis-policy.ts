@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 export const RETAILOPS_ANALYSIS_MODE = 'retailops_analysis_v1' as const;
+export type RetailOpsAnalysisBudgetNamespace = 'retail-06' | 'retail-06-r24';
 
 export type RetailOpsAnalysisScope = {
   readonly storeId: number;
@@ -13,6 +14,7 @@ export type RetailOpsAnalysisScope = {
 
 export type RetailOpsAnalysisConfig = {
   readonly mode: typeof RETAILOPS_ANALYSIS_MODE;
+  readonly budgetNamespace: RetailOpsAnalysisBudgetNamespace;
   /** First stable scope for legacy callers; submit binds the selected current Batch to its exact scope. */
   readonly scope: RetailOpsAnalysisScope;
   /** Frozen allowlist for all scenarios in this isolated instance. */
@@ -53,8 +55,18 @@ export function retailOpsAnalysisConfig(
   platform = process.platform,
 ): RetailOpsAnalysisConfig | undefined {
   const mode = env.MINICLAW_RETAILOPS_ANALYSIS_MODE;
-  if (mode === undefined || mode === 'false') return undefined;
+  const requestedBudgetNamespace = env.MINICLAW_RETAILOPS_ANALYSIS_BUDGET_NAMESPACE;
+  if (mode === undefined || mode === 'false') {
+    if (requestedBudgetNamespace !== undefined)
+      throw new Error('RetailOps budget namespace requires analysis mode');
+    return undefined;
+  }
   if (mode !== 'true') throw new Error('RetailOps analysis mode configuration rejected');
+  if (requestedBudgetNamespace !== undefined && requestedBudgetNamespace !== 'retail-06-r24')
+    throw new Error('RetailOps analysis budget namespace configuration rejected');
+  const budgetNamespace: RetailOpsAnalysisBudgetNamespace = requestedBudgetNamespace === 'retail-06-r24'
+    ? 'retail-06-r24'
+    : 'retail-06';
   if (platform !== 'linux' || env.MINICLAW_DURABLE_RUNTIME?.trim().toLowerCase() !== 'true')
     throw new Error('RetailOps analysis mode requires Linux Node Durable');
 
@@ -116,7 +128,7 @@ export function retailOpsAnalysisConfig(
     : { mode, scopes, providerId, modelId, api, baseUrl, storeAllowlist: readStores };
   const fingerprint = createHash('sha256').update(JSON.stringify(fingerprintPayload), 'utf8').digest('hex');
   const budgetFingerprint = createHash('sha256').update(JSON.stringify({
-    namespace: 'retail-06',
+    namespace: budgetNamespace,
     providerId,
     modelId,
     api,
@@ -124,6 +136,7 @@ export function retailOpsAnalysisConfig(
   }), 'utf8').digest('hex');
   return {
     mode: RETAILOPS_ANALYSIS_MODE,
+    budgetNamespace,
     scope: first,
     scopes,
     providerId,
