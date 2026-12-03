@@ -1,9 +1,13 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type Database from 'better-sqlite3';
+import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SqliteDraftRevisionRepository } from '../../../../src/adapters/persistence/sqlite/draft-revision-repository.js';
+import { initialRetailOpsMigration } from '../../../../src/adapters/persistence/sqlite/migrations/0001_initial.js';
+import { publicHistoryMigration } from '../../../../src/adapters/persistence/sqlite/migrations/0002_public_history.js';
+import { draftRevisionMigration } from '../../../../src/adapters/persistence/sqlite/migrations/0003_draft_revisions.js';
+import { riskReviewEventsMigration } from '../../../../src/adapters/persistence/sqlite/migrations/0004-risk-review-events.js';
 import {
   CorruptPersistedEntityError,
   ImmutableEntityConflictError,
@@ -79,6 +83,42 @@ function setup() {
 }
 
 describe('SQLite Draft revision repository (formal application schema)', () => {
+  it('upgrades a populated v3 event stream without changing sequence, payload, FK or append-only triggers', () => {
+    const database = new Database(':memory:');
+    databases.push(database);
+    database.pragma('foreign_keys = ON');
+    initialRetailOpsMigration.up(database);
+    database.exec('CREATE TABLE retailops_schema_migrations(version INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, applied_at TEXT NOT NULL)');
+    database.prepare('INSERT INTO retailops_schema_migrations(version,name,applied_at) VALUES (1,?,?)')
+      .run('initial-retailops-contract-storage', '2026-12-01T00:00:00Z');
+    publicHistoryMigration.up(database);
+    database.prepare('INSERT INTO retailops_schema_migrations(version,name,applied_at) VALUES (2,?,?)')
+      .run('public-history-import-storage', '2026-12-01T00:00:00Z');
+    draftRevisionMigration.up(database);
+    database.prepare('INSERT INTO retailops_schema_migrations(version,name,applied_at) VALUES (3,?,?)')
+      .run('draft-revision-append-only-storage', '2026-12-01T00:00:00Z');
+    const repository = new SqliteDraftRevisionRepository(database);
+    repository.appendRevision(makeSeed());
+    const before = database.prepare('SELECT sequence,event_id,draft_id,revision,kind,payload FROM draft_revision_events ORDER BY sequence').all();
+
+    riskReviewEventsMigration.up(database);
+
+    expect(database.prepare('SELECT sequence,event_id,draft_id,revision,kind,payload FROM draft_revision_events ORDER BY sequence').all())
+      .toEqual(before);
+    expect(database.pragma('foreign_key_check')).toEqual([]);
+    expect(database.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_draft_revision_events_order'").all())
+      .toHaveLength(1);
+    expect(database.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_draft_risk_review_revision'").all())
+      .toHaveLength(1);
+    expect(database.prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND name IN ('draft_revision_events_immutable_update','draft_revision_events_immutable_delete') ORDER BY name").all())
+      .toEqual([
+        { name: 'draft_revision_events_immutable_delete' },
+        { name: 'draft_revision_events_immutable_update' },
+      ]);
+    expect(() => database.prepare('UPDATE draft_revision_events SET payload=? WHERE event_id=?').run('{}', 'create-01'))
+      .toThrow(/append-only/);
+  });
+
   it('allocates monotonically within the append transaction and keeps frozen history immutable', () => {
     const { database, repository } = setup();
     const first = repository.appendRevision(makeSeed('create-01'));

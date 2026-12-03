@@ -17,6 +17,7 @@ import {
 import { DraftRevisionApplicationService } from '../../src/application/use-cases/freeze-draft-revision.js';
 import { calculateMarkdownCandidates } from '../../src/domain/decision/markdown-calculation.js';
 import { submitAnalysisDraft } from '../../src/application/use-cases/submit-analysis-draft.js';
+import { reviewFrozenDraft, type TrustedRiskReviewToolResult } from '../../src/application/use-cases/review-frozen-draft.js';
 import type { SubmitAnalysisDraftDependencies, TrustedAnalysisToolResult } from '../../src/application/use-cases/submit-analysis-draft.js';
 import {
   analysisBatchFixture,
@@ -92,7 +93,7 @@ function trustedResult(input: {
   toolName: TrustedAnalysisToolResult['binding']['toolName'];
   result: unknown;
   evidenceIds?: string[];
-}): TrustedAnalysisToolResult {
+}): TrustedAnalysisToolResult & { readonly arguments: unknown } {
   return {
     binding: {
       sessionId,
@@ -104,7 +105,7 @@ function trustedResult(input: {
       toolCallId: input.toolCallId,
       toolName: input.toolName,
       resultDigest: digestAnalysis(input.result),
-      argumentsDigest: digest('b'),
+      argumentsDigest: digestAnalysis({}),
       evidenceIds: input.evidenceIds ?? (
         input.toolName === 'retailops_get_batch'
           ? [analysisProductEvidenceFixture.id, analysisBatchEvidenceFixture.id]
@@ -116,7 +117,8 @@ function trustedResult(input: {
       observedAt: [analysisProductEvidenceFixture.observedAt],
       freshness: 'CURRENT',
     },
-    argumentsDigest: digest('b'),
+    arguments: {},
+    argumentsDigest: digestAnalysis({}),
     result: input.result,
   };
 }
@@ -164,6 +166,73 @@ function digestAnalysis(value: unknown): string {
 }
 
 import { digestAnalysisData as createDigest } from '../../src/application/use-cases/submit-analysis-draft.js';
+
+function riskReviewDependencies(context: ReturnType<typeof setup>, businessDate = '2026-12-02') {
+  const trustedResults = new Map<string, TrustedRiskReviewToolResult>();
+  for (const [resultRef, item] of context.dependencies.trustedResults) {
+    trustedResults.set(resultRef, {
+      binding: item.binding,
+      arguments: {},
+      argumentsDigest: digestAnalysis({}),
+      result: item.result as Record<string, unknown>,
+    });
+  }
+  return {
+    sources: context.dependencies.repositories,
+    revisions: context.revisions,
+    trustedResults,
+    asOf: () => ({ basis: 'DATE_ONLY' as const, value: businessDate, timeZone: 'UTC' as const }),
+    authorize: vi.fn(),
+    transaction: context.dependencies.transaction,
+    now: () => new Date(businessDate + 'T12:00:00.000Z'),
+  };
+}
+
+function submitActionDraft(context: ReturnType<typeof setup>) {
+  const batch = seedBatchRead(context.dependencies);
+  const product = trustedResult({
+    resultRef: 'result-product-risk-01', toolCallId: 'tool-product-risk-01', toolName: 'retailops_get_product',
+    result: { status: 'FOUND', product: analysisProductFixture, evidenceIds: [analysisEvidenceFixture.id] },
+  });
+  const rawInput = createRetailOpsValidationMarkdownSnapshot({
+    batch: analysisBatchFixture as any,
+    policy: analysisPolicyFixture as any,
+    asOf: { basis: 'DATE_ONLY' as const, value: '2026-12-02', timeZone: 'UTC' },
+    signal: new AbortController().signal,
+    authorizedScope: {
+      productId: analysisScopeFixture.productId,
+      batchId: analysisScopeFixture.batchId,
+      policyId: analysisScopeFixture.policyId,
+      policyRevision: analysisScopeFixture.policyRevision,
+    },
+  });
+  const calculation = calculateMarkdownCandidates(rawInput);
+  const markdown = trustedResult({
+    resultRef: 'result-markdown-risk-01', toolCallId: 'tool-markdown-risk-01', toolName: 'retailops_measure_markdown',
+    result: {
+      status: 'PROPOSAL', result: calculation, businessApproval: 'REQUIRED', executionAuthority: 'NONE',
+      dataClassification: 'SIMULATED', sourceKinds: ['SIMULATED'],
+    },
+  });
+  for (const item of [product, markdown]) context.dependencies.trustedResults.set(item.binding.resultRef, item);
+  return submitAnalysisDraft({
+    disposition: 'ACTION_PROPOSED',
+    rationale: '临期商品的 SIMULATED 候选，等待独立风控。',
+    uncertainties: ['价格与成本来自 SIMULATED fixture'],
+    resultRefs: [product.binding.resultRef, batch.binding.resultRef, markdown.binding.resultRef],
+    proposal: { resultRef: markdown.binding.resultRef, candidateOrdinal: calculation.candidates[0]!.inputOrdinal },
+  }, context.dependencies);
+}
+
+function expectRiskReviewError(action: () => unknown, code: string) {
+  let caught: unknown;
+  try {
+    action();
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toMatchObject({ code });
+}
 
 const noActionCommand = {
   disposition: 'NO_ACTION' as const,
@@ -597,6 +666,218 @@ describe('RETAIL-06 controlled analysis Draft submission', () => {
     expect(context.database.prepare('SELECT id FROM drafts').all()).toHaveLength(0);
     expect(context.database.prepare('SELECT id FROM operations').all()).toHaveLength(0);
     expect(context.database.prepare('SELECT draft_id FROM draft_revisions').all()).toHaveLength(0);
+  });
+
+  it('persists NO_ACTION as NOT_APPLICABLE without changing status or adding Operations', () => {
+    const context = setup();
+    seedBatchRead(context.dependencies);
+    const proposal = submitAnalysisDraft(noActionCommand, context.dependencies);
+    const revision = context.revisions.findLatestRevision(proposal.draftId)!;
+    const dependencies = riskReviewDependencies(context);
+    const command = {
+      draftId: proposal.draftId,
+      revision: revision.revision,
+      canonicalDigest: revision.canonicalDigest,
+      reviewer: {
+        profileId: 'reviewer-profile-fixture', sessionId: 'reviewer-session-fixture',
+        handoffId: 'reviewer-handoff-fixture', submissionId: 31, taskId: 'reviewer-submission-31',
+      },
+      recommendation: 'PASS' as const,
+      summary: 'This model opinion is ignored for NO_ACTION.',
+      concerns: [],
+      reviewerToolCallIds: ['risk-read-01', 'risk-submit-01'],
+    };
+
+    const first = reviewFrozenDraft(command, dependencies);
+    const replay = reviewFrozenDraft(command, dependencies);
+
+    expect(first.receipt).toMatchObject({
+      kind: 'DRAFT_RISK_REVIEW_RECORDED', decision: 'NOT_APPLICABLE',
+      modelOpinion: { status: 'NOT_REQUESTED', recommendation: 'NOT_APPLICABLE' },
+    });
+    expect(first.currentStatus).toBe('DRAFTED');
+    expect(replay.receipt.eventId).toBe(first.receipt.eventId);
+    expect(context.repositories.drafts.findById(proposal.draftId)).toMatchObject({ status: 'DRAFTED', operationIds: [] });
+    expect(context.database.prepare("SELECT COUNT(*) AS count FROM draft_revision_events WHERE kind = 'DRAFT_RISK_REVIEW_RECORDED'").get())
+      .toEqual({ count: 1 });
+    expect(context.database.prepare("SELECT COUNT(*) AS count FROM draft_revision_events WHERE kind = 'DRAFT_STATUS_TRANSITIONED'").get())
+      .toEqual({ count: 0 });
+    expect(() => reviewFrozenDraft({
+      ...command,
+      reviewerToolCallIds: ['risk-read-retry', 'risk-submit-retry'],
+    }, dependencies)).toThrow();
+    expect(context.database.prepare("SELECT COUNT(*) AS count FROM draft_revision_events WHERE kind = 'DRAFT_RISK_REVIEW_RECORDED'").get())
+      .toEqual({ count: 1 });
+    expect(() => context.revisions.appendStatusEvent({
+      kind: 'DRAFT_STATUS_TRANSITIONED', draftId: proposal.draftId, revision: revision.revision,
+      fromStatus: 'DRAFTED', toStatus: 'AWAITING_MANAGER', eventId: 'forged-no-action-transition',
+      trace: { taskId: 'reviewer-submission-31', sessionId: 'reviewer-session-fixture', toolCallIds: ['forged'] },
+    })).toThrow();
+  });
+
+  it('rejects a changed digest, a superseded Revision, and missing native Tool Results without writing a receipt', () => {
+    const context = setup();
+    const proposal = submitActionDraft(context);
+    const revision = context.revisions.findLatestRevision(proposal.draftId)!;
+    const dependencies = riskReviewDependencies(context);
+    const command = {
+      draftId: proposal.draftId,
+      revision: revision.revision,
+      canonicalDigest: revision.canonicalDigest,
+      reviewer: {
+        profileId: 'reviewer-profile-binding', sessionId: 'reviewer-session-binding',
+        handoffId: 'reviewer-handoff-binding', submissionId: 35, taskId: 'reviewer-submission-35',
+      },
+      recommendation: 'PASS' as const,
+      summary: 'Synthetic model opinion.',
+      concerns: [],
+      reviewerToolCallIds: ['risk-read-binding', 'risk-submit-binding'],
+    };
+
+    expectRiskReviewError(
+      () => reviewFrozenDraft({ ...command, canonicalDigest: digest('f') }, dependencies),
+      'REVISION_DIGEST_MISMATCH',
+    );
+    const latestSpy = vi.spyOn(context.revisions, 'findLatestRevision')
+      .mockReturnValue({ ...revision, revision: revision.revision + 1 });
+    expectRiskReviewError(() => reviewFrozenDraft(command, dependencies), 'REVISION_CHANGED');
+    latestSpy.mockRestore();
+
+    const resultRef = revision.content.analysisDecision!.evidenceBindings[0]!.resultRef;
+    const trusted = dependencies.trustedResults.get(resultRef)!;
+    dependencies.trustedResults.delete(resultRef);
+    expectRiskReviewError(() => reviewFrozenDraft(command, dependencies), 'NATIVE_RESULT_BINDING_INVALID');
+    dependencies.trustedResults.set(resultRef, trusted);
+
+    expect(context.revisions.getCurrentStatus(proposal.draftId, revision.revision)).toBe('DRAFTED');
+    expect(context.database.prepare("SELECT COUNT(*) AS count FROM draft_revision_events WHERE kind = 'DRAFT_RISK_REVIEW_RECORDED'").get())
+      .toEqual({ count: 0 });
+  });
+
+  it('records deterministic rejection when Evidence is missing or stale despite model PASS', () => {
+    const missing = setup();
+    const missingProposal = submitActionDraft(missing);
+    const missingRevision = missing.revisions.findLatestRevision(missingProposal.draftId)!;
+    const missingDependencies = riskReviewDependencies(missing);
+    const missingCommand = {
+      draftId: missingProposal.draftId,
+      revision: missingRevision.revision,
+      canonicalDigest: missingRevision.canonicalDigest,
+      reviewer: {
+        profileId: 'reviewer-profile-missing-evidence', sessionId: 'reviewer-session-missing-evidence',
+        handoffId: 'reviewer-handoff-missing-evidence', submissionId: 36, taskId: 'reviewer-submission-36',
+      },
+      recommendation: 'PASS' as const,
+      summary: 'Synthetic model claims the evidence is sufficient.',
+      concerns: [],
+      reviewerToolCallIds: ['risk-read-missing-evidence', 'risk-submit-missing-evidence'],
+    };
+    const missingEvidence = vi.spyOn(missing.repositories.evidence, 'findById').mockReturnValue(undefined);
+    const missingResult = reviewFrozenDraft(missingCommand, missingDependencies);
+    expect(missingResult.receipt.hardRules).toMatchObject({ result: 'REJECTED' });
+    expect(missingResult.receipt.hardRules.findingCodes).toContain('EVIDENCE_MISSING_OR_CHANGED');
+    expect(missingResult.currentStatus).toBe('RISK_REJECTED');
+    missingEvidence.mockRestore();
+
+    const stale = setup();
+    const staleProposal = submitActionDraft(stale);
+    const staleRevision = stale.revisions.findLatestRevision(staleProposal.draftId)!;
+    const staleResult = reviewFrozenDraft({
+      ...missingCommand,
+      draftId: staleProposal.draftId,
+      revision: staleRevision.revision,
+      canonicalDigest: staleRevision.canonicalDigest,
+      reviewer: {
+        profileId: 'reviewer-profile-stale-evidence', sessionId: 'reviewer-session-stale-evidence',
+        handoffId: 'reviewer-handoff-stale-evidence', submissionId: 37, taskId: 'reviewer-submission-37',
+      },
+      reviewerToolCallIds: ['risk-read-stale-evidence', 'risk-submit-stale-evidence'],
+    }, riskReviewDependencies(stale, '2026-12-20'));
+    expect(staleResult.receipt.hardRules).toMatchObject({ result: 'REJECTED' });
+    expect(staleResult.receipt.hardRules.findingCodes).toContain('EVIDENCE_STALE_OR_FUTURE');
+    expect(staleResult.currentStatus).toBe('RISK_REJECTED');
+  });
+
+  it('compares a DATE_ONLY batch expiry using the trusted instant in the batch timezone', () => {
+    const context = setup();
+    const proposal = submitActionDraft(context);
+    const revision = context.revisions.findLatestRevision(proposal.draftId)!;
+    const base = riskReviewDependencies(context);
+    const dependencies = {
+      ...base,
+      asOf: () => ({ basis: 'INSTANT' as const, value: '2026-12-03T00:30:00.000Z' }),
+    };
+    const result = reviewFrozenDraft({
+      draftId: revision.draftId,
+      revision: revision.revision,
+      canonicalDigest: revision.canonicalDigest,
+      reviewer: {
+        profileId: 'reviewer-profile-timezone', sessionId: 'reviewer-session-timezone',
+        handoffId: 'reviewer-handoff-timezone', submissionId: 34, taskId: 'reviewer-submission-34',
+      },
+      recommendation: 'PASS',
+      summary: 'Synthetic model opinion.',
+      concerns: [],
+      reviewerToolCallIds: ['risk-read-timezone', 'risk-submit-timezone'],
+    }, dependencies);
+    expect(result.receipt.hardRules).toMatchObject({ result: 'PASS', findingCodes: [] });
+    expect(result.currentStatus).toBe('AWAITING_MANAGER');
+  });
+
+  it('uses deterministic host rules even when the Reviewer model recommends PASS', () => {
+    const context = setup();
+    const proposal = submitActionDraft(context);
+    const revision = context.revisions.findLatestRevision(proposal.draftId)!;
+    const dependencies = riskReviewDependencies(context, '2026-12-09');
+    const result = reviewFrozenDraft({
+      draftId: proposal.draftId,
+      revision: revision.revision,
+      canonicalDigest: revision.canonicalDigest,
+      reviewer: {
+        profileId: 'reviewer-profile-fixture', sessionId: 'reviewer-session-fixture',
+        handoffId: 'reviewer-handoff-fixture', submissionId: 32, taskId: 'reviewer-submission-32',
+      },
+      recommendation: 'PASS',
+      summary: 'Model claims the expired batch is safe.',
+      concerns: [],
+      reviewerToolCallIds: ['risk-read-02', 'risk-submit-02'],
+    }, dependencies);
+
+    expect(result.receipt.hardRules).toMatchObject({ result: 'REJECTED' });
+    expect(result.receipt.hardRules.findingCodes).toContain('BATCH_NOT_SELLABLE');
+    expect(result.receipt.decision).toBe('REJECTED');
+    expect(result.currentStatus).toBe('RISK_REJECTED');
+    expect(context.revisions.getCurrentStatus(proposal.draftId, revision.revision)).toBe('RISK_REJECTED');
+    expect(context.database.prepare("SELECT COUNT(*) AS count FROM draft_revision_events WHERE kind = 'DRAFT_RISK_REVIEW_RECORDED'").get())
+      .toEqual({ count: 1 });
+  });
+
+  it('rolls back the risk start transition if receipt persistence fails', () => {
+    const context = setup();
+    const proposal = submitActionDraft(context);
+    const revision = context.revisions.findLatestRevision(proposal.draftId)!;
+    const dependencies = riskReviewDependencies(context);
+    context.database.exec(`CREATE TRIGGER reject_risk_receipt BEFORE INSERT ON draft_revision_events
+      WHEN NEW.kind = 'DRAFT_RISK_REVIEW_RECORDED' BEGIN SELECT RAISE(ABORT, 'synthetic risk receipt failure'); END;`);
+
+    expect(() => reviewFrozenDraft({
+      draftId: proposal.draftId,
+      revision: revision.revision,
+      canonicalDigest: revision.canonicalDigest,
+      reviewer: {
+        profileId: 'reviewer-profile-fixture', sessionId: 'reviewer-session-fixture',
+        handoffId: 'reviewer-handoff-fixture', submissionId: 33, taskId: 'reviewer-submission-33',
+      },
+      recommendation: 'PASS', summary: 'Pass', concerns: [],
+      reviewerToolCallIds: ['risk-read-03', 'risk-submit-03'],
+    }, dependencies)).toThrow('synthetic risk receipt failure');
+
+    expect(context.revisions.getCurrentStatus(proposal.draftId, revision.revision)).toBe('DRAFTED');
+    expect(context.database.prepare("SELECT COUNT(*) AS count FROM draft_revision_events WHERE kind = 'DRAFT_STATUS_TRANSITIONED'").get())
+      .toEqual({ count: 0 });
+    expect(context.database.prepare("SELECT COUNT(*) AS count FROM draft_revision_events WHERE kind = 'DRAFT_RISK_REVIEW_RECORDED'").get())
+      .toEqual({ count: 0 });
+    expect(context.repositories.drafts.findById(proposal.draftId)?.operationIds).toHaveLength(1);
   });
 
 });

@@ -6,6 +6,7 @@ import type { Product } from '../../domain/product/product.js';
 import type { Policy } from '../../domain/policy/policy.js';
 import type {
   DraftRevision,
+  DraftRiskReviewEvent,
   DraftRevisionEvent,
   DraftRevisionSeed,
   DraftRevisionStatusEvent,
@@ -35,4 +36,7 @@ export interface DraftRevisionRepository {
   getCurrentStatus(draftId: string, revision: number): DraftRevision['initialStatus'] | DraftRevisionStatusEvent['toStatus'] | undefined;
   appendRevision(seed: DraftRevisionSeed): DraftRevision;
   appendStatusEvent(event: DraftRevisionStatusEvent): DraftRevisionStatusEvent;
+  findRiskReviewByDraftRevision(draftId: string, revision: number): DraftRiskReviewEvent | undefined;
+  /** Atomically stores the immutable receipt and any ACTION_PROPOSED lifecycle transitions. */
+  appendRiskReview(event: DraftRiskReviewEvent): DraftRiskReviewEvent;
 }

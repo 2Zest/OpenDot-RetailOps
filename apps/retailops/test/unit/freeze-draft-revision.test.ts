@@ -6,6 +6,7 @@ import type {
   DraftRevisionEvent,
   DraftRevisionSeed,
   DraftRevisionStatusEvent,
+  DraftRiskReviewEvent,
 } from '../../src/domain/decision/draft-revision.js';
 import type { DraftStatus } from '../../src/domain/decision/draft.js';
 
@@ -130,6 +131,18 @@ class MemoryDraftRevisionRepository implements DraftRevisionRepository {
 
   appendStatusEvent(event: DraftRevisionStatusEvent): DraftRevisionStatusEvent {
     if (this.findEventById(event.eventId) !== undefined) throw new Error('duplicate event id');
+    this.events.push(event);
+    return event;
+  }
+
+  findRiskReviewByDraftRevision(draftId: string, revision: number): DraftRiskReviewEvent | undefined {
+    return this.events.find((event): event is DraftRiskReviewEvent => event.kind === 'DRAFT_RISK_REVIEW_RECORDED'
+      && event.draftId === draftId && event.revision === revision);
+  }
+
+  appendRiskReview(event: DraftRiskReviewEvent): DraftRiskReviewEvent {
+    const existing = this.findRiskReviewByDraftRevision(event.draftId, event.revision);
+    if (existing) return existing;
     this.events.push(event);
     return event;
   }

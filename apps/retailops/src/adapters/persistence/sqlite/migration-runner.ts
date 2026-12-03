@@ -2,8 +2,9 @@ import type Database from 'better-sqlite3';
 import { initialRetailOpsMigration } from './migrations/0001_initial.js';
 import { publicHistoryMigration } from './migrations/0002_public_history.js';
 import { draftRevisionMigration } from './migrations/0003_draft_revisions.js';
+import { riskReviewEventsMigration } from './migrations/0004-risk-review-events.js';
 
-const migrations = [initialRetailOpsMigration, publicHistoryMigration, draftRevisionMigration] as const;
+const migrations = [initialRetailOpsMigration, publicHistoryMigration, draftRevisionMigration, riskReviewEventsMigration] as const;
 const syntheticLegacyVersionName = 'synthetic-v0-record-envelope';
 
 const v1RequiredColumns: Readonly<Record<string, readonly string[]>> = {
@@ -271,6 +272,24 @@ function assertRequiredTriggers(database: Database.Database, required: Readonly<
   }
 }
 
+function assertRiskReviewEventContract(database: Database.Database): void {
+  const table = database.prepare(
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'draft_revision_events'",
+  ).get() as { sql: string | null } | undefined;
+  const tableSql = table?.sql?.replaceAll(/\s+/g, ' ').toUpperCase() ?? '';
+  if (!tableSql.includes("'DRAFT_RISK_REVIEW_RECORDED'")) {
+    throw new Error('RetailOps risk review event kind is missing from the v4 event constraint');
+  }
+  const index = database.prepare(
+    "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_draft_risk_review_revision'",
+  ).get() as { sql: string | null } | undefined;
+  const indexSql = index?.sql?.replaceAll(/\s+/g, ' ').toUpperCase() ?? '';
+  if (!indexSql.includes('CREATE UNIQUE INDEX') || !indexSql.includes('DRAFT_ID, REVISION')
+    || !indexSql.includes("WHERE KIND = 'DRAFT_RISK_REVIEW_RECORDED'")) {
+    throw new Error('RetailOps v4 risk review revision uniqueness is missing');
+  }
+}
+
 function assertDatabaseMatchesLedger(database: Database.Database): void {
   const rows = assertLedger(database);
   const latest = rows.reduce((maximum, row) => Math.max(maximum, row.version), 0);
@@ -293,6 +312,9 @@ function assertDatabaseMatchesLedger(database: Database.Database): void {
     assertForeignKeyIntegrity(database);
     assertRequiredTriggers(database, v3RequiredTriggers);
   }
+  if (latest >= 4) {
+    assertRiskReviewEventContract(database);
+  }
 }
 
 function assertNoUnversionedRetailSchema(database: Database.Database, ledger: readonly LedgerRow[]): void {
@@ -305,6 +327,17 @@ function assertNoUnversionedRetailSchema(database: Database.Database, ledger: re
       .filter((table) => table !== 'retailops_schema_migrations' && tableExists(database, table));
     if (existingTables.length > 0) {
       throw new Error("RetailOps schema tables exist without migration version " + version + " ledger entry: " + existingTables.join(', '));
+    }
+  }
+  if (!appliedVersions.has(4) && tableExists(database, 'draft_revision_events')) {
+    const table = database.prepare(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'draft_revision_events'",
+    ).get() as { sql: string | null } | undefined;
+    const index = database.prepare(
+      "SELECT 1 AS present FROM sqlite_master WHERE type = 'index' AND name = 'idx_draft_risk_review_revision'",
+    ).get();
+    if (table?.sql?.includes('DRAFT_RISK_REVIEW_RECORDED') || index !== undefined) {
+      throw new Error('RetailOps risk review schema exists without migration version 4 ledger entry');
     }
   }
 }

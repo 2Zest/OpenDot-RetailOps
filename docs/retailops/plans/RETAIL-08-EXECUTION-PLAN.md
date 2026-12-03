@@ -3,7 +3,7 @@
 日期：2026-12-03
 Issue：[#28 RETAIL-08｜独立风控审查](https://github.com/2Zest/OpenDot-RetailOps/issues/28)
 分支：feat/retail-08 → develop/retailops
-状态：N0 预检完成；实施未开始，等待主控审查文件范围及持久化方案。
+状态：N0 已批准；N1–N4 合成及正式 Product API/Handoff 验收通过；N5 定向回归通过、全量根测试未完成；N6 更新现有 PR #106 待主控 Review。真实模型未运行。
 
 ## 1. 目标与边界
 
@@ -38,30 +38,28 @@ Issue：[#28 RETAIL-08｜独立风控审查](https://github.com/2Zest/OpenDot-Re
 | 生命周期 | domain/decision/draft.ts 已有 RISK_REVIEW、AWAITING_MANAGER、RISK_REJECTED、RISK_FAILED、RISK_TIMEOUT；freeze-draft-revision.ts 当前以空 transition evidence 校验状态变化，并阻止 NO_ACTION 离开 DRAFTED。 | 可信回执必须参与 Guard 与持久化重放；失败/拒绝不进入审批。 |
 | SQLite | v3 draft_revision_events 使用 JSON payload 和不可变触发器，但 kind CHECK 只允许 Revision Created / Status Transitioned；无完整结构化审查回执。 | ACTION 可扩展状态事件；NO_ACTION 若需留存 NOT_APPLICABLE，须有真实审查事件，不伪造状态迁移。 |
 
-## 4. 建议冻结的实现文件（主控批准后才编辑）
+## 4. 已批准文件范围与实际修改
 
-### RetailOps 包内路径
-- apps/retailops/src/domain/decision/risk-review.ts（新增）：严格结果/发现/绑定 Schema 与纯规则合同。
-- apps/retailops/src/domain/decision/draft-revision.ts：增加只读审查事件类型，不改 Revision Canonical JSON。
-- apps/retailops/src/application/ports/draft-revision-repository.ts：增加审查事件追加/查询端口。
-- apps/retailops/src/application/use-cases/review-frozen-draft.ts（新增）：固定 Revision、摘要/实体/Evidence/时效验证、Markdown 结果复算、宿主判定与原子保存。
-- apps/retailops/src/application/use-cases/freeze-draft-revision.ts：仅在需要时将可信 Reviewer 结果接入 Guard，不改审批/执行规则。
-- apps/retailops/src/adapters/persistence/sqlite/draft-revision-repository.ts：事件回放、幂等与不可变检查。
-- apps/retailops/src/adapters/persistence/sqlite/migrations/0004-risk-review-events.ts、apps/retailops/src/adapters/persistence/sqlite/migration-runner.ts：**需主控批准**。扩展既有事件种类并保留历史记录、FK、索引、触发器；不新建第二套 Draft 存储。
-- apps/retailops/src/agent-tools/retailops-risk-review-tools.ts（新增）：精确授权的冻结草案读取/审查提交工具；不提供审批、执行、SQL 或任意写入。
-- apps/retailops/src/application/agents/risk-review-agent-profile.ts 与 apps/retailops/skills/retail-08-risk-review/SKILL.md（新增）：独立身份、指令与工具边界。
-- apps/retailops/src/adapters/harness/pi/risk-review-handoff.ts（新增）：仅接现有 Handoff，Pi 依赖不泄漏到领域层。
-- 测试限于 apps/retailops/test/unit/domain/decision/risk-review.test.ts、unit/application/use-cases/review-frozen-draft.test.ts、unit/persistence/sqlite/draft-risk-review.test.ts、contract/draft-risk-review-contract.test.ts 及确有需要的同包现有测试。
+### RetailOps 包
 
-### 请求批准的宿主集成路径
-Profile 与 RetailOps 工具当前在 src/personal-agent/product-runtime.ts 装配；#18 产品 Handoff 集成测试是 tests/bot-handoff-two-role-http.test.ts。要走正式 Product API/Handoff，申请只在 src/personal-agent/product-runtime.ts 增加 Reviewer Profile 识别、精确工具注册/授权检查与结果投影，并新增 tests/retailops-risk-review-handoff.test.ts 合成 Provider 集成测试。
+- 新增 apps/retailops/src/domain/decision/risk-review.ts、application/use-cases/review-frozen-draft.ts、agent-tools/retailops-risk-review-tools.ts、application/agents/risk-review-agent-profile.ts 和 skills/retail-08-risk-review/SKILL.md。
+- 扩展 domain/decision/draft-revision.ts、application/ports/draft-revision-repository.ts、adapters/persistence/sqlite/draft-revision-repository.ts、adapters/persistence/sqlite/migration-runner.ts 与公共导出；新增 v4 0004-risk-review-events.ts。未修改 freeze-draft 生命周期实现；既有状态 Guard 仍为权威。
+- 扩展和补测现有 test/unit/submit-analysis-draft.test.ts、test/unit/freeze-draft-revision.test.ts、test/unit/persistence/sqlite/database.test.ts、test/unit/persistence/sqlite/draft-revision-repository.test.ts、test/unit/persistence/sqlite/migration-runner.test.ts；新增风险领域与工具测试。
+- 未新增第二套 Harness/Pi adapter；产品组装继续复用宿主 Product Runtime 和既有 Handoff。
 
-主控需逐路径批准上述两个根级路径后才能修改。**不申请**改动 src/bot-groups/**、其他 src/**、路由、web/**、apps/cloud-agent/**、container/**、根依赖/锁文件或根数据库 Schema。公开 seam 不足时停止并提出具体的新路径请求。
+### 已批准的宿主集成路径
+
+Profile 与 RetailOps 工具在 src/personal-agent/product-runtime.ts 装配；R27 批准 Reviewer Profile 识别、精确工具注册/授权检查，并新增 tests/retailops-risk-review-handoff.test.ts 合成 Provider Product API/Handoff 测试。
+
+R27 另批准最小只读 seam：src/personal-agent/durable-runtime.ts 只按已完成 Submission 读取指定的原生 Tool Result；src/bot-groups/handoff-store.ts 只增加两个精确 Grant capability（retailops_read_risk_review_draft、retailops_submit_risk_review）及对应校验测试。
+
+未修改 Handoff 调度/服务、路由、web/**、apps/cloud-agent/**、container/**、根依赖/锁文件或根数据库 Schema。
 
 ### NO_ACTION 回执事件裁定
-建议在原 draft_revision_events 追加不可变 Risk Review 事件，并沿用 draftId/revision 外键和 append-only 机制。回执绑定 Draft/Revision/Digest、Reviewer Profile/Session、规则版本、宿主时间、硬规则发现、标为非权威的模型意见及结果。ACTION 的事件和适用状态变更须在同一事务提交。NO_ACTION 只记录 NOT_APPLICABLE，保持 DRAFTED、Operations 为空，绝不获得审批/执行资格。
 
-v3 kind CHECK 当前不含该事件，需主控审阅并批准 v4 精确路径和兼容方案。若无法安全保留已有事件、关系约束和不可变性，则暂停；不得用外置 Map 或伪状态替代持久化。
+已在原 draft_revision_events 追加不可变 Risk Review 事件，并沿用 Draft/Revision 外键和 append-only 机制。回执绑定 Draft/Revision/Digest、Reviewer Profile/Session、规则版本、宿主时间、硬规则发现、非权威模型意见及结果。ACTION 回执和状态迁移在同一事务提交。NO_ACTION 只记录 NOT_APPLICABLE，保持 DRAFTED、Operations 为空，不具备审批/执行资格。
+
+R27 批准并实施 v4 migration；原 v3 migration 与历史事件保持不变。新增迁移契约检查、唯一索引、触发器及旧库升级/回滚测试通过。
 
 ## 5. 实施顺序与验收矩阵
 
@@ -90,14 +88,40 @@ N0 文档阶段仅运行 npm run docs:check、git diff --check。获批实施后
 
 N0 未启动服务、未访问 Provider、未触碰运行数据库、未调用真实模型。后续合成验收只用专用 fixture/临时 SQLite/loopback；真实模型另行报预算并获批。
 
-## 7. N0 回执与待审问题
+## 7. N0 基线与审批回执
 
-- 基线、依赖和工作区：PASS，基线 7bf5b99d41c4a67f24f0250465f37c6d3f785a41。
-- 上游契约：PASS；历史限制见第 3 节。
-- 状态回执：PARTIAL；当前服务与 SQLite 回放均以空 transition evidence 校验，不能安全保存风险结论。
-- NO_ACTION 持久回执：需新增不可变事件；v3 kind CHECK 不允许，申请主控批准 v4 路径。
-- Product API：现有 Handoff 可复用，但 Reviewer Profile/工具注册需改 src/personal-agent/product-runtime.ts，申请逐路径批准。
-- N1/N2 和代码实施：NOT_RUN，待本计划及共享路径审查。
-- 无新预算、无模型调用、无依赖变更。
+- N0 基线：7bf5b99d41c4a67f24f0250465f37c6d3f785a41；工作区干净，分支 feat/retail-08。
+- 上游依赖：#18、#24、#27 均 CLOSED/DONE；历史 #27 PARTIAL 及 UNKNOWN 费用仍按原记录保留。
+- R27 批准：RetailOps 包内 N0 文件清单、SQLite v4 migration、src/personal-agent/product-runtime.ts、tests/retailops-risk-review-handoff.test.ts。
+- 后续单独批准：src/personal-agent/durable-runtime.ts 的 completed Submission 原生只读结果 seam；src/bot-groups/handoff-store.ts 的两个且仅两个 Reviewer Grant 能力。
+- 未授权改动范围：Handoff 调度/服务、路由、前端、Agent Runner、Cloud Agent、全局配置、根依赖/锁文件、根数据库 Schema。
+- 未调用真实模型，未使用真实零售数据；产品入口使用临时 SQLite、SIMULATED fixture 和合成 Anthropic SSE Provider。
 
-**交付范围：**仅本 N0 计划；原始 Issue 契约与 docs/retailops/initial-plan-v0.2/plans/RETAIL-08-PLAN.md 不改。主控批准计划及文件范围后进入 N1。
+## 8. N1–N6 执行回执（2026-12-03）
+
+| 节点 | 结果 | 证据 |
+|---|---|---|
+| N1 审查协议 | PASS | 严格 Risk Review 回执绑定 Draft/Revision/Digest、Reviewer Profile/Session/Handoff/Submission/Task、规则版本、可信时间、硬规则、非权威模型意见及 Tool Call Trace。 |
+| N2 确定性复核 | PASS（合成） | 复核商品、批次、Evidence 当前性、expiry/quality、Policy、Markdown 计算重算及 Operation 候选 ordinal。PASS 不能覆盖硬规则拒绝；DATE_ONLY expiry 使用宿主 Instant 在批次时区内比较。 |
+| N3 持久化生命周期 | PASS | v4 追加不可变事件；ACTION 回执和状态迁移原子提交；NO_ACTION 只记录 NOT_APPLICABLE 并保留 DRAFTED/空 Operations。migration 和事件回放测试通过；持久化失败回滚通过。 |
+| N4 Product API/Handoff | PASS（合成 Provider） | 完整正式入口先由 Analysis 完成 Product/Batch/Markdown 工具并提交 ACTION_PROPOSED，再由独立 Node Durable Reviewer Handoff 读取冻结草案并提交 PASS；分别 5 与 3 次合成 Provider 请求。Reviewer 可见工具与实际 Grant 都严格为两项授权工具，Session 分离，宿主回执使状态到 AWAITING_MANAGER，Operation 仍为 PROPOSED。无真实 Provider、人工审批或调价副作用。 |
+| N5 工程回归 | PARTIAL | apps/retailops build/typecheck/test：PASS，25 文件/231 测试；npm run build、npm run typecheck：PASS；定向根测试 5 文件/7 测试：PASS；最终 docs:check（305 份 Markdown）及 git diff --check：PASS。根全量 npm test -- --run 含 548 个测试文件，运行近 6 分钟后手动停止；停止前约 32 个套件通过、日志无失败，但不得报告全量通过。 |
+| N6 Review | PENDING | 更新既有 PR #106，目标 develop/retailops；未创建重复 PR、未合并、未关闭 Issue。 |
+
+### 关键排查和修正
+
+- 独立 Reviewer Handoff 曾错误继承隔离实例的 RETAILOPS_ANALYSIS_CONFIG，触发“Durable currently requires an authorized Host workspace”。受信任 Reviewer Handoff 不再继承 Analyst scope/profile/budget；普通 Durable/Analysis Session 行为不变。
+- Handoff 原生结果摘要校验拒绝了 Reviewer 回复，因为通用 Analyst Draft receipt 投影会改写持久消息。Reviewer Handoff 保留原生答案正文，摘要仍绑定原生完成结果。
+- 风控首次确定性判断将 INSTANT 与 DATE_ONLY expiry 视为基础不匹配。现由宿主把 trusted Instant 转换为批次有效时区的日期后再复核；转换失败仍 fail closed。新增回归覆盖。
+- 原始真实模型需求未执行：本节点仅合成 Provider 验收。后续真实 Reviewer 验收仍须另行申请预算并获批。
+
+
+## 9. 后续真实 Reviewer Handoff 方案（待单独批准）
+
+当前代码和产品入口已通过合成 Provider 验收；本节是预算申请草案，不授权启动服务、发送真实请求或读取凭据。
+
+- 目标：对一个 ACTION_PROPOSED 冻结修订执行一次真实 Reviewer Handoff；上游 Analysis 输入使用相同正式产品入口和 SIMULATED fixture，由合成 Provider 生成并持久化原生工具结果，不额外消耗真实模型调用。
+- 隔离：独立 Reviewer Profile、Node Durable Session、Conversation、Submission 和 Task；仅授予 retailops_read_risk_review_draft 与 retailops_submit_risk_review 两项能力；禁止其他工具、审批、执行与真实商户数据。
+- 预算提案：最多 3 次上游请求、累计输入估算 12,000 Token、累计输出 1,536 Token、每次输出最多 512 Token、零自动重试。预期顺序为读取冻结草案、提交结构化意见、返回最终答复；若运行前预计会超过额度则不发请求，若 usage 缺失/非法、结果不确定或预算门禁触发则立即停止并保留账本。
+- 价格参考：按 DeepSeek 官方当前 deepseek-flash 峰值未缓存输入 $0.30/百万 Token 与输出 $1.20/百万 Token 粗算，token 上限对应约 $0.00545；实际计费仍以 Provider usage/账单为准，且本地预算不是 Provider 的美元硬上限。[DeepSeek 官方模型与价格](https://api-docs.deepseek.com/quick_start/pricing/)
+- 本申请尚未获准；真实 Reviewer 验收保持 NOT_RUN。批准前不配置或调用真实 Provider。

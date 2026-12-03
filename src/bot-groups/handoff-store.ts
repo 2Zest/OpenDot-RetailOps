@@ -23,6 +23,7 @@ import {
 import type {
   BotHandoff,
   BotRuntimeGrant,
+  BotRuntimeKind,
   BotHandoffView,
 } from './handoff-types.js';
 
@@ -67,6 +68,8 @@ export const BotRuntimeGrantSchema = z
           'create_approved_artifact',
           'inspect_text',
           'read_device_file',
+          'retailops_read_risk_review_draft',
+          'retailops_submit_risk_review',
         ]),
       )
       .max(2)
@@ -74,6 +77,21 @@ export const BotRuntimeGrantSchema = z
       .transform((values) => [...new Set(values)].sort()),
   })
   .strict();
+
+export function assertBotHandoffRiskReviewCapabilities(
+  runtimeKind: BotRuntimeKind,
+  capabilities: readonly string[],
+): void {
+  const riskCapabilities = capabilities.filter((capability) =>
+    capability === 'retailops_read_risk_review_draft'
+    || capability === 'retailops_submit_risk_review');
+  if (riskCapabilities.length > 0 && (runtimeKind !== 'node-durable'
+    || riskCapabilities.length !== 2 || capabilities.length !== 2
+    || !capabilities.includes('retailops_read_risk_review_draft')
+    || !capabilities.includes('retailops_submit_risk_review')))
+    throw new BotGroupError('BOT_HANDOFF_TOOL_NOT_GRANTED', 400);
+}
+
 export function currentBotRuntimeGrant(memberId: string) {
   return db()
     .prepare(
@@ -302,6 +320,7 @@ export function grantBotRuntime(
             process.env.MINICLAW_DEVICE_NODES !== 'true'))
       )
         throw new BotGroupError('BOT_HANDOFF_TOOL_NOT_GRANTED', 400);
+      assertBotHandoffRiskReviewCapabilities(input.runtime_kind, input.tool_capabilities);
       const now = new Date().toISOString(),
         id = randomUUID();
       db()

@@ -6,6 +6,7 @@ import { productSchema } from '../product/product.js';
 import { contractVersionSchema, opaqueReferenceSchema, quantitySchema } from '../shared/primitives.js';
 import { draftStatusSchema } from './draft.js';
 import { analysisDecisionSchema } from './analysis-decision.js';
+import { riskReviewReceiptSchema } from './risk-review.js';
 
 export const DRAFT_REVISION_CANONICALIZATION_VERSION = 'retail-draft-canonical-json-v1' as const;
 
@@ -256,13 +257,23 @@ export const draftRevisionStatusEventSchema = z.object({
   fromStatus: draftStatusSchema,
   toStatus: draftStatusSchema,
   eventId: opaqueReferenceSchema,
+  riskReviewEventId: opaqueReferenceSchema.optional(),
   trace: draftRevisionTraceSchema,
-}).strict();
+}).strict().superRefine((event, context) => {
+  const riskTerminal = ['AWAITING_MANAGER', 'RISK_REJECTED', 'RISK_FAILED', 'RISK_TIMEOUT'].includes(event.toStatus);
+  if (riskTerminal !== (event.riskReviewEventId !== undefined)) {
+    context.addIssue({ code: 'custom', path: ['riskReviewEventId'], message: 'Risk terminal transitions require a persisted review event reference' });
+  }
+});
 
 export type DraftRevisionStatusEvent = z.infer<typeof draftRevisionStatusEventSchema>;
+
+export const draftRiskReviewEventSchema = riskReviewReceiptSchema;
+export type DraftRiskReviewEvent = z.infer<typeof draftRiskReviewEventSchema>;
 
 export const draftRevisionEventSchema = z.discriminatedUnion('kind', [
   draftRevisionSchema,
   draftRevisionStatusEventSchema,
+  draftRiskReviewEventSchema,
 ]);
 export type DraftRevisionEvent = z.infer<typeof draftRevisionEventSchema>;
