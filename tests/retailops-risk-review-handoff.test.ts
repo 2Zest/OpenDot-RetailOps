@@ -35,6 +35,7 @@ let cookie = '';
 let providerServer: ReturnType<typeof createServer> | undefined;
 const requests: Record<string, any>[] = [];
 const providerErrors: string[] = [];
+let providerFailureAt: number | null = null;
 let serviceOutput = '';
 type Plan =
   | { kind: 'tool'; name: string; id: string; args: Record<string, unknown> }
@@ -92,6 +93,11 @@ async function respond(response: ServerResponse, request: IncomingMessage): Prom
   for await (const part of request) raw += part;
   const body = JSON.parse(raw) as Record<string, any>;
   requests.push(body);
+  if (providerFailureAt === requests.length) {
+    response.writeHead(400, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'synthetic terminal provider failure' } }));
+    return;
+  }
   response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
   response.end(anthropicMessage(modelPlan(body, requests.length), requests.length));
 }
@@ -209,6 +215,7 @@ afterEach(async () => {
     await closed;
   }
   if (fixtureRoot) fs.rmSync(fixtureRoot, { recursive: true, force: true });
+  providerFailureAt = null;
 });
 
 test('risk-review Grant is exact and isolated Analysis plus Reviewer Handoff persists a deterministic review (synthetic Provider)', async () => {
@@ -379,6 +386,30 @@ test('risk-review Grant is exact and isolated Analysis plus Reviewer Handoff per
         concerns: [],
       } };
     }
+    if (ordinal === 8) return { kind: 'text', text: 'SYNTHETIC_RISK_REVIEW_RECORDED' };
+    if (ordinal === 9) return { kind: 'tool', name: 'retailops_get_product', id: 'risk-src2-product', args: { productId: analysisScopeFixture.productId } };
+    if (ordinal === 10) return { kind: 'tool', name: 'retailops_get_batch', id: 'risk-src2-batch', args: { batchId: analysisScopeFixture.batchId } };
+    if (ordinal === 11) return { kind: 'tool', name: 'retailops_measure_markdown', id: 'risk-src2-markdown', args: {
+      batchId: analysisScopeFixture.batchId, policyId: analysisScopeFixture.policyId,
+      policyRevision: analysisScopeFixture.policyRevision,
+    } };
+    if (ordinal === 12) {
+      const productRef = findResultRef(body.messages, 'risk-src2-product');
+      const batchRef = findResultRef(body.messages, 'risk-src2-batch');
+      const markdownRef = findResultRef(body.messages, 'risk-src2-markdown');
+      if (!productRef || !batchRef || !markdownRef) {
+        providerErrors.push('Native source Tool Results were absent from second synthetic Analysis context');
+        return { kind: 'text', text: 'SYNTHETIC_SOURCE_RESULT_MISSING' };
+      }
+      return { kind: 'tool', name: 'retailops_submit_analysis_draft', id: 'risk-src2-submit', args: {
+        disposition: 'ACTION_PROPOSED',
+        rationale: 'Synthetic failure-path fixture.',
+        uncertainties: ['SIMULATED fixture facts; no real retail source.'],
+        resultRefs: [productRef, batchRef, markdownRef],
+        proposal: { resultRef: markdownRef, candidateOrdinal: 0 },
+      } };
+    }
+    if (ordinal === 13) return { kind: 'text', text: 'SYNTHETIC_SECOND_ANALYSIS_DRAFT_SAVED' };
     return { kind: 'text', text: 'SYNTHETIC_RISK_REVIEW_RECORDED' };
   };
 
@@ -494,4 +525,98 @@ test('risk-review Grant is exact and isolated Analysis plus Reviewer Handoff per
   } finally {
     finalDatabase.close();
   }
+
+  // A separate Draft/Submission proves that a real Product Runtime terminal
+  // Provider failure is persisted as a blocking Risk Review event.
+  const secondSessionResponse = await call('/api/groups/' + encodeURIComponent(workspaceJid) + '/sessions', 'POST', {
+    name: 'RETAIL08 source failure', requestId: randomUUID(), runtime: 'node-durable',
+  });
+  expect(secondSessionResponse.status, JSON.stringify(await secondSessionResponse.clone().json())).toBe(200);
+  const secondSourceSessionId = String((await secondSessionResponse.json() as any).session.id);
+  const secondSourceRuntime = '/api/groups/' + encodeURIComponent(workspaceJid) + '/sessions/' + secondSourceSessionId + '/runtime';
+  expect((await call(secondSourceRuntime)).status).toBe(200);
+  expect((await call('/api/messages', 'POST', {
+    chatJid: workspaceJid,
+    agentId: secondSourceSessionId,
+    requestId: randomUUID(),
+    content: 'Create an independent synthetic frozen action proposal for failure-path verification.',
+    followUpBehavior: 'queue',
+  })).status).toBe(200);
+  await waitFor(async () => {
+    const response = await call(secondSourceRuntime);
+    if (!response.ok) return false;
+    const runtime = await response.json() as any;
+    return runtime.inputs?.some((input: any) => input.state === 'completed') ?? false;
+  });
+  expect(requests).toHaveLength(13);
+
+  const secondDatabase = openRetailOpsDatabase(retailOpsFile);
+  let secondDraftId = '';
+  let secondRevision: any;
+  try {
+    const row = secondDatabase.prepare('SELECT draft_id FROM draft_revisions WHERE draft_id<>? ORDER BY draft_id LIMIT 1').get(draftId) as { draft_id: string } | undefined;
+    expect(row).toBeTruthy();
+    secondDraftId = row!.draft_id;
+    const revisionRepository = new SqliteDraftRevisionRepository(secondDatabase);
+    secondRevision = revisionRepository.findRevisionByDraftIdAndNumber(secondDraftId, 1);
+    expect(secondRevision?.content.analysisDecision?.disposition).toBe('ACTION_PROPOSED');
+  } finally {
+    secondDatabase.close();
+  }
+
+  providerFailureAt = requests.length + 1;
+  const failedHandoff = await call('/api/bot-groups/' + groupId + '/messages', 'POST', {
+    content: [
+      'Review the frozen synthetic proposal; a controlled Provider outage will interrupt this run.',
+      'RETAILOPS_RISK_REVIEW_TARGET ' + JSON.stringify({
+        draftId: secondDraftId,
+        revision: secondRevision.revision,
+        canonicalDigest: secondRevision.canonicalDigest,
+      }),
+    ].join('\n'),
+    mentions: [profile.profile.id],
+  });
+  expect(failedHandoff.status).toBe(202);
+  await failedHandoff.body?.cancel();
+
+  try {
+    await waitFor(() => {
+      const database = openRetailOpsDatabase(retailOpsFile);
+      try {
+        return new SqliteDraftRevisionRepository(database).getCurrentStatus(secondDraftId, 1) === 'RISK_FAILED';
+      } finally {
+        database.close();
+      }
+    }, 20_000);
+  } catch (error) {
+    const groupState = await (await call('/api/bot-groups/' + groupId)).json().catch(() => ({})) as any;
+    const handoffSummary = (groupState.handoffs ?? []).map((handoff: any) => ({
+      id: handoff.id, state: handoff.state, submission_id: handoff.submission_id,
+      task_id: handoff.task_id, result_digest: handoff.result_digest,
+    }));
+    throw new Error(String(error) + '; requests=' + requests.length + '; handoffs=' + JSON.stringify(handoffSummary)
+      + '; providerErrors=' + JSON.stringify(providerErrors) + '; service=' + serviceOutput.slice(-2600));
+  }
+  const failedDatabase = openRetailOpsDatabase(retailOpsFile);
+  try {
+    const repository = new SqliteDraftRevisionRepository(failedDatabase);
+    expect(repository.getCurrentStatus(secondDraftId, 1)).toBe('RISK_FAILED');
+    const receipt = repository.findRiskReviewByDraftRevision(secondDraftId, 1)!;
+    expect(receipt).toMatchObject({
+      decision: 'FAILED',
+      hardRules: { result: 'UNAVAILABLE', findingCodes: ['REVIEW_EXECUTION_FAILED'] },
+      modelOpinion: { status: 'UNAVAILABLE' },
+      reviewer: {
+        productInputId: expect.any(String),
+        taskId: null,
+      },
+    });
+    expect(receipt.trace.toolCallIds).toEqual([]);
+    expect(failedDatabase.prepare('SELECT status FROM operations WHERE draft_id=?').all(secondDraftId))
+      .toEqual([{ status: 'PROPOSED' }]);
+  } finally {
+    failedDatabase.close();
+  }
+  expect(requests).toHaveLength(14);
+  expect(providerErrors).toEqual([]);
 }, 90_000);

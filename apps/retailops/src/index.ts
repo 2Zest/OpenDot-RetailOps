@@ -39,6 +39,7 @@ export { RETAILOPS_SUBMIT_ANALYSIS_DRAFT_TOOL, createRetailOpsSubmitAnalysisDraf
 export {
   reviewFrozenDraft,
   readFrozenDraftForReview,
+  recordUnavailableRiskReview,
   RiskReviewError,
 } from './application/use-cases/review-frozen-draft.js';
 export type {

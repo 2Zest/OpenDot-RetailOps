@@ -17,7 +17,7 @@ import {
 import { DraftRevisionApplicationService } from '../../src/application/use-cases/freeze-draft-revision.js';
 import { calculateMarkdownCandidates } from '../../src/domain/decision/markdown-calculation.js';
 import { submitAnalysisDraft } from '../../src/application/use-cases/submit-analysis-draft.js';
-import { reviewFrozenDraft, type TrustedRiskReviewToolResult } from '../../src/application/use-cases/review-frozen-draft.js';
+import { recordUnavailableRiskReview, reviewFrozenDraft, type TrustedRiskReviewToolResult } from '../../src/application/use-cases/review-frozen-draft.js';
 import type { SubmitAnalysisDraftDependencies, TrustedAnalysisToolResult } from '../../src/application/use-cases/submit-analysis-draft.js';
 import {
   analysisBatchFixture,
@@ -680,7 +680,7 @@ describe('RETAIL-06 controlled analysis Draft submission', () => {
       canonicalDigest: revision.canonicalDigest,
       reviewer: {
         profileId: 'reviewer-profile-fixture', sessionId: 'reviewer-session-fixture',
-        handoffId: 'reviewer-handoff-fixture', submissionId: 31, taskId: 'reviewer-submission-31',
+        handoffId: 'reviewer-handoff-fixture', submissionId: 31, taskId: 'reviewer-submission-31', productInputId: 'product-input-fixture',
       },
       recommendation: 'PASS' as const,
       summary: 'This model opinion is ignored for NO_ACTION.',
@@ -711,8 +711,61 @@ describe('RETAIL-06 controlled analysis Draft submission', () => {
     expect(() => context.revisions.appendStatusEvent({
       kind: 'DRAFT_STATUS_TRANSITIONED', draftId: proposal.draftId, revision: revision.revision,
       fromStatus: 'DRAFTED', toStatus: 'AWAITING_MANAGER', eventId: 'forged-no-action-transition',
-      trace: { taskId: 'reviewer-submission-31', sessionId: 'reviewer-session-fixture', toolCallIds: ['forged'] },
+      trace: { taskId: 'reviewer-submission-31', productInputId: 'product-input-fixture', sessionId: 'reviewer-session-fixture', toolCallIds: ['forged'] },
     })).toThrow();
+  });
+
+  it('records host-observed timeout and failure as blocking statuses without inventing model opinions', () => {
+    const timeout = setup();
+    const timeoutDraft = submitActionDraft(timeout);
+    const timeoutRevision = timeout.revisions.findLatestRevision(timeoutDraft.draftId)!;
+    const timeoutDependencies = riskReviewDependencies(timeout);
+    const timeoutCommand = {
+      draftId: timeoutDraft.draftId,
+      revision: timeoutRevision.revision,
+      canonicalDigest: timeoutRevision.canonicalDigest,
+      reviewer: {
+        profileId: 'reviewer-profile-timeout',
+        sessionId: 'reviewer-session-timeout',
+        handoffId: 'reviewer-handoff-timeout',
+        submissionId: 41,
+        taskId: null,
+        productInputId: 'product-input-timeout',
+      },
+      decision: 'TIMEOUT' as const,
+    };
+    const first = recordUnavailableRiskReview(timeoutCommand, timeoutDependencies);
+    const replay = recordUnavailableRiskReview(timeoutCommand, timeoutDependencies);
+    expect(first.receipt).toMatchObject({
+      decision: 'TIMEOUT',
+      hardRules: { result: 'UNAVAILABLE', findingCodes: ['REVIEW_TIMEOUT'] },
+      modelOpinion: { status: 'UNAVAILABLE' },
+      reviewer: { taskId: null, productInputId: 'product-input-timeout' },
+    });
+    expect(first.currentStatus).toBe('RISK_TIMEOUT');
+    expect(replay.receipt.eventId).toBe(first.receipt.eventId);
+    expect(timeout.revisions.getCurrentStatus(timeoutDraft.draftId, timeoutRevision.revision)).toBe('RISK_TIMEOUT');
+
+    const failed = setup();
+    const failedDraft = submitActionDraft(failed);
+    const failedRevision = failed.revisions.findLatestRevision(failedDraft.draftId)!;
+    const failedResult = recordUnavailableRiskReview({
+      draftId: failedDraft.draftId,
+      revision: failedRevision.revision,
+      canonicalDigest: failedRevision.canonicalDigest,
+      reviewer: {
+        profileId: 'reviewer-profile-failed',
+        sessionId: 'reviewer-session-failed',
+        handoffId: 'reviewer-handoff-failed',
+        submissionId: 42,
+        taskId: 'native-reviewer-task-42',
+        productInputId: 'product-input-failed',
+      },
+      decision: 'FAILED',
+    }, riskReviewDependencies(failed));
+    expect(failedResult.currentStatus).toBe('RISK_FAILED');
+    expect(failed.revisions.findRiskReviewByDraftRevision(failedDraft.draftId, failedRevision.revision)?.decision)
+      .toBe('FAILED');
   });
 
   it('rejects a changed digest, a superseded Revision, and missing native Tool Results without writing a receipt', () => {
@@ -726,7 +779,7 @@ describe('RETAIL-06 controlled analysis Draft submission', () => {
       canonicalDigest: revision.canonicalDigest,
       reviewer: {
         profileId: 'reviewer-profile-binding', sessionId: 'reviewer-session-binding',
-        handoffId: 'reviewer-handoff-binding', submissionId: 35, taskId: 'reviewer-submission-35',
+        handoffId: 'reviewer-handoff-binding', submissionId: 35, taskId: 'reviewer-submission-35', productInputId: 'product-input-fixture',
       },
       recommendation: 'PASS' as const,
       summary: 'Synthetic model opinion.',
@@ -765,7 +818,7 @@ describe('RETAIL-06 controlled analysis Draft submission', () => {
       canonicalDigest: missingRevision.canonicalDigest,
       reviewer: {
         profileId: 'reviewer-profile-missing-evidence', sessionId: 'reviewer-session-missing-evidence',
-        handoffId: 'reviewer-handoff-missing-evidence', submissionId: 36, taskId: 'reviewer-submission-36',
+        handoffId: 'reviewer-handoff-missing-evidence', submissionId: 36, taskId: 'reviewer-submission-36', productInputId: 'product-input-fixture',
       },
       recommendation: 'PASS' as const,
       summary: 'Synthetic model claims the evidence is sufficient.',
@@ -789,7 +842,7 @@ describe('RETAIL-06 controlled analysis Draft submission', () => {
       canonicalDigest: staleRevision.canonicalDigest,
       reviewer: {
         profileId: 'reviewer-profile-stale-evidence', sessionId: 'reviewer-session-stale-evidence',
-        handoffId: 'reviewer-handoff-stale-evidence', submissionId: 37, taskId: 'reviewer-submission-37',
+        handoffId: 'reviewer-handoff-stale-evidence', submissionId: 37, taskId: 'reviewer-submission-37', productInputId: 'product-input-fixture',
       },
       reviewerToolCallIds: ['risk-read-stale-evidence', 'risk-submit-stale-evidence'],
     }, riskReviewDependencies(stale, '2026-12-20'));
@@ -813,7 +866,7 @@ describe('RETAIL-06 controlled analysis Draft submission', () => {
       canonicalDigest: revision.canonicalDigest,
       reviewer: {
         profileId: 'reviewer-profile-timezone', sessionId: 'reviewer-session-timezone',
-        handoffId: 'reviewer-handoff-timezone', submissionId: 34, taskId: 'reviewer-submission-34',
+        handoffId: 'reviewer-handoff-timezone', submissionId: 34, taskId: 'reviewer-submission-34', productInputId: 'product-input-fixture',
       },
       recommendation: 'PASS',
       summary: 'Synthetic model opinion.',
@@ -835,7 +888,7 @@ describe('RETAIL-06 controlled analysis Draft submission', () => {
       canonicalDigest: revision.canonicalDigest,
       reviewer: {
         profileId: 'reviewer-profile-fixture', sessionId: 'reviewer-session-fixture',
-        handoffId: 'reviewer-handoff-fixture', submissionId: 32, taskId: 'reviewer-submission-32',
+        handoffId: 'reviewer-handoff-fixture', submissionId: 32, taskId: 'reviewer-submission-32', productInputId: 'product-input-fixture',
       },
       recommendation: 'PASS',
       summary: 'Model claims the expired batch is safe.',
@@ -866,7 +919,7 @@ describe('RETAIL-06 controlled analysis Draft submission', () => {
       canonicalDigest: revision.canonicalDigest,
       reviewer: {
         profileId: 'reviewer-profile-fixture', sessionId: 'reviewer-session-fixture',
-        handoffId: 'reviewer-handoff-fixture', submissionId: 33, taskId: 'reviewer-submission-33',
+        handoffId: 'reviewer-handoff-fixture', submissionId: 33, taskId: 'reviewer-submission-33', productInputId: 'product-input-fixture',
       },
       recommendation: 'PASS', summary: 'Pass', concerns: [],
       reviewerToolCallIds: ['risk-read-03', 'risk-submit-03'],

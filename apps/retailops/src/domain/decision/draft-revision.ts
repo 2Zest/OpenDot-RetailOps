@@ -187,6 +187,17 @@ export const draftRevisionTraceSchema = z.object({
   toolCallIds: z.array(opaqueReferenceSchema),
 }).strict();
 
+export const draftRevisionStatusTraceSchema = z.object({
+  taskId: opaqueReferenceSchema.nullable(),
+  sessionId: opaqueReferenceSchema.optional(),
+  agentRunId: opaqueReferenceSchema.optional(),
+  productInputId: opaqueReferenceSchema.optional(),
+  toolCallIds: z.array(opaqueReferenceSchema),
+}).strict().superRefine((trace, context) => {
+  if (trace.taskId === null && !trace.productInputId)
+    context.addIssue({ code: 'custom', path: ['productInputId'], message: 'A missing native Task must be explicitly bound to its Product Input attempt' });
+});
+
 const draftRevisionBaseSchema = z.object({
   kind: z.literal('DRAFT_REVISION_CREATED'),
   contractVersion: contractVersionSchema,
@@ -258,7 +269,7 @@ export const draftRevisionStatusEventSchema = z.object({
   toStatus: draftStatusSchema,
   eventId: opaqueReferenceSchema,
   riskReviewEventId: opaqueReferenceSchema.optional(),
-  trace: draftRevisionTraceSchema,
+  trace: draftRevisionStatusTraceSchema,
 }).strict().superRefine((event, context) => {
   const riskTerminal = ['AWAITING_MANAGER', 'RISK_REJECTED', 'RISK_FAILED', 'RISK_TIMEOUT'].includes(event.toStatus);
   if (riskTerminal !== (event.riskReviewEventId !== undefined)) {

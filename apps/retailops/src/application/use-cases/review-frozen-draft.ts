@@ -46,6 +46,7 @@ const commandSchema = z.object({
     handoffId: opaqueReferenceSchema,
     submissionId: z.number().int().positive().safe(),
     taskId: opaqueReferenceSchema,
+    productInputId: opaqueReferenceSchema,
   }).strict(),
   recommendation: z.enum(['PASS', 'REJECTED']),
   summary: z.string().trim().min(1).max(2000),
@@ -54,6 +55,22 @@ const commandSchema = z.object({
 }).strict();
 
 export type ReviewFrozenDraftCommand = z.infer<typeof commandSchema>;
+
+
+const unavailableCommandSchema = z.object({
+  draftId: opaqueReferenceSchema,
+  revision: z.number().int().positive().safe(),
+  canonicalDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/u),
+  reviewer: z.object({
+    profileId: opaqueReferenceSchema,
+    sessionId: opaqueReferenceSchema,
+    handoffId: opaqueReferenceSchema,
+    submissionId: z.number().int().positive().safe(),
+    taskId: opaqueReferenceSchema.nullable(),
+    productInputId: opaqueReferenceSchema,
+  }).strict(),
+  decision: z.enum(['FAILED', 'TIMEOUT']),
+}).strict();
 
 export class RiskReviewError extends Error {
   constructor(readonly code: string, message: string) {
@@ -415,5 +432,62 @@ export function reviewFrozenDraft(
     });
     const stored = dependencies.revisions.appendRiskReview(receipt);
     return { receipt: stored, currentStatus: dependencies.revisions.getCurrentStatus(command.draftId, command.revision) ?? 'DRAFTED' };
+  });
+}
+
+/** Persist a host-observed terminal Handoff failure without inventing a model opinion. */
+export function recordUnavailableRiskReview(
+  rawCommand: unknown,
+  dependencies: ReviewFrozenDraftDependencies,
+): { readonly receipt: DraftRiskReviewEvent; readonly currentStatus: string } {
+  const parsed = unavailableCommandSchema.safeParse(rawCommand);
+  if (!parsed.success) throw new RiskReviewError('INVALID_COMMAND', parsed.error.message);
+  const command = parsed.data;
+  dependencies.authorize();
+  return dependencies.transaction(() => {
+    dependencies.authorize();
+    const revision = dependencies.revisions.findRevisionByDraftIdAndNumber(command.draftId, command.revision);
+    if (!revision || revision.canonicalDigest !== command.canonicalDigest)
+      throw new RiskReviewError('REVISION_DIGEST_MISMATCH', 'Failure receipt does not bind the frozen revision digest');
+    const existing = dependencies.revisions.findRiskReviewByDraftRevision(command.draftId, command.revision);
+    if (existing === undefined) {
+      const latest = dependencies.revisions.findLatestRevision(command.draftId);
+      const draft = draftSchema.safeParse(dependencies.sources.drafts.findById(command.draftId));
+      if (!latest || latest.revision !== revision.revision || latest.canonicalDigest !== revision.canonicalDigest
+        || !draft.success || draft.data.status !== 'DRAFTED'
+        || dependencies.revisions.getCurrentStatus(command.draftId, command.revision) !== 'DRAFTED'
+        || revision.content.analysisDecision?.disposition !== 'ACTION_PROPOSED') {
+        throw new RiskReviewError('DRAFT_NOT_REVIEWABLE', 'Failed Review target is not the current ACTION_PROPOSED revision');
+      }
+    }
+    const sourceBindings = revision.content.analysisDecision?.evidenceBindings.map(sourceBinding) ?? [];
+    if (sourceBindings.length === 0)
+      throw new RiskReviewError('SOURCE_BINDING_MISSING', 'Failed Review has no frozen Analysis source binding');
+    const findingCode = command.decision === 'TIMEOUT' ? 'REVIEW_TIMEOUT' : 'REVIEW_EXECUTION_FAILED';
+    const receipt = draftRiskReviewEventSchema.parse({
+      kind: 'DRAFT_RISK_REVIEW_RECORDED',
+      draftId: revision.draftId,
+      revision: revision.revision,
+      canonicalDigest: revision.canonicalDigest,
+      eventId: randomUUID(),
+      reviewer: command.reviewer,
+      ruleVersion: RETAILOPS_RISK_RULE_VERSION,
+      recordedAt: (dependencies.now?.() ?? new Date()).toISOString(),
+      hardRules: { result: 'UNAVAILABLE', findingCodes: [findingCode] },
+      modelOpinion: {
+        authority: 'NON_AUTHORITATIVE',
+        status: 'UNAVAILABLE',
+        summary: 'Reviewer execution did not produce a completed structured opinion.',
+        concerns: [],
+      },
+      decision: command.decision,
+      sourceBindings,
+      trace: { toolCallIds: [] },
+    });
+    const stored = dependencies.revisions.appendRiskReview(receipt);
+    return {
+      receipt: stored,
+      currentStatus: dependencies.revisions.getCurrentStatus(command.draftId, command.revision) ?? 'DRAFTED',
+    };
   });
 }

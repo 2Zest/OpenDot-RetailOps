@@ -8,6 +8,7 @@ import {
   draftRevisionEventSchema,
   draftRevisionSeedSchema,
   draftRevisionTraceSchema,
+  draftRevisionStatusTraceSchema,
   type DraftRevision,
   type DraftRevisionEvent,
   type DraftRevisionStatusEvent,
@@ -32,7 +33,7 @@ const transitionCommandSchema = z.object({
   revision: z.number().int().positive().safe(),
   eventId: opaqueReferenceSchema,
   toStatus: draftStatusSchema,
-  trace: draftRevisionTraceSchema,
+  trace: draftRevisionStatusTraceSchema,
 }).strict();
 
 export type DraftRevisionServiceErrorCode =
@@ -76,7 +77,7 @@ function toOperationSnapshot(operation: Operation) {
   return { ...base, kind: operation.kind, reasonCode: operation.reasonCode };
 }
 
-function traceEquals(left: z.infer<typeof draftRevisionTraceSchema>, right: z.infer<typeof draftRevisionTraceSchema>): boolean {
+function traceEquals(left: z.infer<typeof draftRevisionStatusTraceSchema>, right: z.infer<typeof draftRevisionStatusTraceSchema>): boolean {
   return canonicalizeDraftRevisionValue(left) === canonicalizeDraftRevisionValue(right);
 }
 

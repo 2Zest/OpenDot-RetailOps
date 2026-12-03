@@ -103,15 +103,16 @@ N0 未启动服务、未访问 Provider、未触碰运行数据库、未调用�
 |---|---|---|
 | N1 审查协议 | PASS | 严格 Risk Review 回执绑定 Draft/Revision/Digest、Reviewer Profile/Session/Handoff/Submission/Task、规则版本、可信时间、硬规则、非权威模型意见及 Tool Call Trace。 |
 | N2 确定性复核 | PASS（合成） | 复核商品、批次、Evidence 当前性、expiry/quality、Policy、Markdown 计算重算及 Operation 候选 ordinal。PASS 不能覆盖硬规则拒绝；DATE_ONLY expiry 使用宿主 Instant 在批次时区内比较。 |
-| N3 持久化生命周期 | PASS | v4 追加不可变事件；ACTION 回执和状态迁移原子提交；NO_ACTION 只记录 NOT_APPLICABLE 并保留 DRAFTED/空 Operations。migration 和事件回放测试通过；持久化失败回滚通过。 |
-| N4 Product API/Handoff | PASS（合成 Provider） | 完整正式入口先由 Analysis 完成 Product/Batch/Markdown 工具并提交 ACTION_PROPOSED，再由独立 Node Durable Reviewer Handoff 读取冻结草案并提交 PASS；分别 5 与 3 次合成 Provider 请求。Reviewer 可见工具与实际 Grant 都严格为两项授权工具，Session 分离，宿主回执使状态到 AWAITING_MANAGER，Operation 仍为 PROPOSED。无真实 Provider、人工审批或调价副作用。 |
-| N5 工程回归 | PARTIAL | apps/retailops build/typecheck/test：PASS，25 文件/231 测试；npm run build、npm run typecheck：PASS；定向根测试 5 文件/7 测试：PASS；最终 docs:check（305 份 Markdown）及 git diff --check：PASS。根全量 npm test -- --run 含 548 个测试文件，运行近 6 分钟后手动停止；停止前约 32 个套件通过、日志无失败，但不得报告全量通过。 |
+| N3 持久化生命周期 | PASS | v4 追加不可变事件；ACTION 的 PASS/REJECTED/FAILED/TIMEOUT 回执与状态迁移原子提交；NO_ACTION 只记录 NOT_APPLICABLE 并保留 DRAFTED/空 Operations。Handoff 失败/超时不伪造模型意见；若底座未提供 Task ID，则显式保存 null 与 Product Input ID。migration、事件回放、重复提交与持久化失败回滚测试通过。 |
+| N4 Product API/Handoff | PASS（合成 Provider） | 正式入口先由 Analysis 经 Product/Batch/Markdown 工具提交 ACTION_PROPOSED，再由独立 Node Durable Reviewer Handoff 读取并 PASS（5+3 次合成请求）；另一独立 Draft 经 Product API 遇到受控 400 Provider 失败后记录 FAILED 并阻断（Analysis 5 次，Reviewer 1 次）。Reviewer 可见工具和 Grant 严格为两项，Session 分离；PASS 才进入 AWAITING_MANAGER，所有 Operation 保持 PROPOSED。NO_ACTION、超时状态由包级确定性测试覆盖。无真实 Provider、人工审批或调价副作用。 |
+| N5 工程回归 | PARTIAL | apps/retailops build/typecheck/test：PASS，25 文件/233 测试；npm run build、npm run typecheck：PASS；定向根测试 5 文件/7 测试：PASS；最终 docs:check（305 份 Markdown）及 git diff --check：PASS。根全量 npm test -- --run 含 548 个测试文件，之前运行近 6 分钟后手动停止；停止前约 32 个套件通过、日志无失败，最终改动后仍未完成全量运行，不得报告全量通过。 |
 | N6 Review | PENDING | 更新既有 PR #106，目标 develop/retailops；未创建重复 PR、未合并、未关闭 Issue。 |
 
 ### 关键排查和修正
 
 - 独立 Reviewer Handoff 曾错误继承隔离实例的 RETAILOPS_ANALYSIS_CONFIG，触发“Durable currently requires an authorized Host workspace”。受信任 Reviewer Handoff 不再继承 Analyst scope/profile/budget；普通 Durable/Analysis Session 行为不变。
 - Handoff 原生结果摘要校验拒绝了 Reviewer 回复，因为通用 Analyst Draft receipt 投影会改写持久消息。Reviewer Handoff 保留原生答案正文，摘要仍绑定原生完成结果。
+- 补齐宿主观察到的 Reviewer 终态失败/超时收口：仅写入 UNAVAILABLE 规则/模型意见和阻断状态；FAILED/TIMEOUT 不进入经理审批；无原生 Task ID 时不伪造 Task，回执保留 Product Input 身份。合成 Product API 对 400 Provider failure 的集成回归通过。
 - 风控首次确定性判断将 INSTANT 与 DATE_ONLY expiry 视为基础不匹配。现由宿主把 trusted Instant 转换为批次有效时区的日期后再复核；转换失败仍 fail closed。新增回归覆盖。
 - 原始真实模型需求未执行：本节点仅合成 Provider 验收。后续真实 Reviewer 验收仍须另行申请预算并获批。
 

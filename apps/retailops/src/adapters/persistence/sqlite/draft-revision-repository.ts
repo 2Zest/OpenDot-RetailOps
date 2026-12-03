@@ -289,7 +289,7 @@ export class SqliteDraftRevisionRepository implements DraftRevisionRepository {
         const start: DraftRevisionStatusEvent = {
           kind: 'DRAFT_STATUS_TRANSITIONED', draftId: event.draftId, revision: event.revision,
           fromStatus: 'DRAFTED', toStatus: 'RISK_REVIEW', eventId: startId,
-          trace: { taskId: event.reviewer.taskId, sessionId: event.reviewer.sessionId, toolCallIds: event.trace.toolCallIds },
+          trace: { taskId: event.reviewer.taskId, sessionId: event.reviewer.sessionId, productInputId: event.reviewer.productInputId, toolCallIds: event.trace.toolCallIds },
         };
         this.insertEvent(start);
       }
@@ -300,7 +300,7 @@ export class SqliteDraftRevisionRepository implements DraftRevisionRepository {
         kind: 'DRAFT_STATUS_TRANSITIONED', draftId: event.draftId, revision: event.revision,
         fromStatus: 'RISK_REVIEW', toStatus: targetStatus, eventId: event.eventId + ':risk-finish',
         riskReviewEventId: event.eventId,
-        trace: { taskId: event.reviewer.taskId, sessionId: event.reviewer.sessionId, toolCallIds: event.trace.toolCallIds },
+        trace: { taskId: event.reviewer.taskId, sessionId: event.reviewer.sessionId, productInputId: event.reviewer.productInputId, toolCallIds: event.trace.toolCallIds },
       };
       const transition = draftRevisionEventSchema.safeParse(finalStatus);
       if (!transition.success || transition.data.kind !== 'DRAFT_STATUS_TRANSITIONED'

@@ -35,7 +35,8 @@ export const riskReviewReviewerIdentitySchema = z.object({
   sessionId: opaqueReferenceSchema,
   handoffId: opaqueReferenceSchema,
   submissionId: z.number().int().positive().safe(),
-  taskId: opaqueReferenceSchema,
+  taskId: opaqueReferenceSchema.nullable(),
+  productInputId: opaqueReferenceSchema,
 }).strict();
 
 export const riskReviewOpinionSchema = z.object({
@@ -56,21 +57,30 @@ export const riskReviewReceiptSchema = z.object({
   ruleVersion: z.literal(RETAILOPS_RISK_RULE_VERSION),
   recordedAt: instantSchema,
   hardRules: z.object({
-    result: z.enum(['PASS', 'REJECTED', 'NOT_APPLICABLE']),
+    result: z.enum(['PASS', 'REJECTED', 'NOT_APPLICABLE', 'UNAVAILABLE']),
     findingCodes: z.array(z.string().regex(/^[A-Z][A-Z0-9_]{1,63}$/u)).max(64),
   }).strict(),
   modelOpinion: riskReviewOpinionSchema,
   decision: riskReviewDecisionSchema,
   sourceBindings: z.array(riskReviewSourceBindingSchema).min(1).max(32),
   trace: z.object({
-    toolCallIds: z.array(opaqueReferenceSchema).min(1).max(64),
+    toolCallIds: z.array(opaqueReferenceSchema).max(64),
   }).strict(),
 }).strict().superRefine((event, context) => {
   const add = (path: (string | number)[], message: string) =>
     context.addIssue({ code: 'custom', path, message });
-  if (event.reviewer.taskId.length === 0 || event.trace.toolCallIds.length === 0
+  const unavailable = event.decision === 'FAILED' || event.decision === 'TIMEOUT';
+  if ((!unavailable && (event.reviewer.taskId === null || event.trace.toolCallIds.length === 0))
     || !uniqueStrings(event.trace.toolCallIds)) {
-    add(['trace', 'toolCallIds'], 'Reviewer tool call references must be present and unique');
+    add(['trace', 'toolCallIds'], 'Completed review tool call references must be present and unique');
+  }
+  if (unavailable && (event.hardRules.result !== 'UNAVAILABLE'
+    || event.modelOpinion.status !== 'UNAVAILABLE'
+    || event.modelOpinion.recommendation !== undefined)) {
+    add(['decision'], 'FAILED/TIMEOUT must record unavailable host rules and model opinion');
+  }
+  if (!unavailable && (event.reviewer.taskId === null || event.hardRules.result === 'UNAVAILABLE')) {
+    add(['reviewer', 'taskId'], 'A completed review requires a native Task and available host rule result');
   }
   const sourceKeys = event.sourceBindings.map((binding) =>
     [binding.sessionId, binding.submissionId, binding.toolCallId].join(':'));
@@ -85,7 +95,7 @@ export const riskReviewReceiptSchema = z.object({
     return;
   }
 
-  if (event.hardRules.result === 'NOT_APPLICABLE') {
+  if (!unavailable && event.hardRules.result === 'NOT_APPLICABLE') {
     add(['hardRules', 'result'], 'ACTION_PROPOSED reviews require deterministic hard-rule results');
   }
   if (event.decision === 'PASS'

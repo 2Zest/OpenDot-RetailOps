@@ -85,6 +85,7 @@ import {
   retailOpsRiskReviewSubmitInputSchema,
   readFrozenDraftForReview,
   reviewFrozenDraft,
+  recordUnavailableRiskReview,
   digestAnalysisData,
   ANALYSIS_AGENT_PROFILE,
   analysisToolNameSchema,
@@ -2654,7 +2655,9 @@ export class ProductRuntimeService {
               || handoff.target_bot_id !== RETAILOPS_RISK_REVIEW_PROFILE_ID
               || handoff.submission_id !== binding.submissionId)
               throw new Error('RETAILOPS_RISK_REVIEW_NATIVE_HANDOFF_SUBMISSION_MISMATCH');
-            return binding;
+            const productInput = listProductInputs(sessionId).find((item) => item.submission_id === binding.submissionId);
+            if (!productInput) throw new Error('RETAILOPS_RISK_REVIEW_PRODUCT_INPUT_BINDING_MISSING');
+            return { ...binding, productInputId: productInput.id };
           };
           const loadTrustedResults = async (): Promise<ReadonlyMap<string, TrustedRiskReviewToolResult>> => {
             const frozen = revisions.findRevisionByDraftIdAndNumber(
@@ -2787,6 +2790,7 @@ export class ProductRuntimeService {
                   handoffId: sessionHandoff.id,
                   submissionId: binding.submissionId,
                   taskId: binding.taskId,
+                  productInputId: binding.productInputId,
                 },
                 ...input,
                 reviewerToolCallIds: [...readCalls, api.callId],
@@ -3721,6 +3725,67 @@ export class ProductRuntimeService {
     const riskReviewHandoff = handoffForProductSession(input.session_id);
     const isRiskReviewHandoff = !!RETAILOPS_RISK_REVIEW_PROFILE_ID
       && riskReviewHandoff?.target_bot_id === RETAILOPS_RISK_REVIEW_PROFILE_ID;
+    if (!result.completed && isRiskReviewHandoff && riskReviewHandoff && id > 0) {
+      try {
+        const target = riskReviewTargetForHandoff(riskReviewHandoff);
+        const currentHandoff = handoffForProductSession(input.session_id);
+        if (!target || !currentHandoff || currentHandoff.id !== riskReviewHandoff.id
+          || currentHandoff.session_id !== input.session_id || currentHandoff.target_bot_id !== RETAILOPS_RISK_REVIEW_PROFILE_ID
+          || currentHandoff.submission_id !== id)
+          throw new Error('RETAILOPS_RISK_REVIEW_FAILURE_TARGET_MISMATCH');
+        const database = retailOpsReadDb();
+        const repositories = {
+          drafts: new SqliteDraftRepository(database),
+          products: new SqliteProductRepository(database),
+          batches: new SqliteBatchRepository(database),
+          operations: new SqliteOperationRepository(database),
+          evidence: new SqliteEvidenceRepository(database),
+          policies: new SqlitePolicyRepository(database),
+        };
+        const revisions = new SqliteDraftRevisionRepository(database);
+        const decision = result.reason === 'timeout' || result.reason === 'stalled' ? 'TIMEOUT' : 'FAILED';
+        const recorded = recordUnavailableRiskReview({
+          ...target,
+          reviewer: {
+            profileId: RETAILOPS_RISK_REVIEW_PROFILE_ID,
+            sessionId: input.session_id,
+            handoffId: currentHandoff.id,
+            submissionId: id,
+            taskId: Number.isSafeInteger(result.taskId) && Number(result.taskId) > 0 ? String(result.taskId) : null,
+            productInputId: input.id,
+          },
+          decision,
+        }, {
+          sources: repositories,
+          revisions,
+          trustedResults: new Map(),
+          asOf: () => ({ basis: 'INSTANT' as const, value: new Date().toISOString() }),
+          authorize: () => {
+            this.authorize(input.session_id);
+            const current = handoffForProductSession(input.session_id);
+            if (!current || current.id !== riskReviewHandoff.id || current.submission_id !== id
+              || current.target_bot_id !== RETAILOPS_RISK_REVIEW_PROFILE_ID)
+              throw new Error('RETAILOPS_RISK_REVIEW_FAILURE_AUTHORITY_CHANGED');
+          },
+          transaction: <T>(action: () => T extends PromiseLike<unknown> ? never : T) =>
+            withRetailOpsTransaction(database, action),
+        });
+        logger.warn({
+          sessionId: input.session_id,
+          inputId: input.id,
+          decision,
+          taskId: recorded.receipt.reviewer.taskId,
+          currentStatus: recorded.currentStatus,
+        }, 'RetailOps risk review ended without a model opinion; Draft blocked');
+      } catch (error) {
+        logger.error({
+          sessionId: input.session_id,
+          inputId: input.id,
+          code: 'RETAILOPS_RISK_REVIEW_TERMINAL_RECEIPT_NOT_COMMITTED',
+          errorClass: error instanceof Error ? error.name : 'UnknownError',
+        }, 'Unable to persist the RetailOps risk review failure receipt');
+      }
+    }
     const projectedAnswer =
       result.completed &&
       RETAILOPS_ANALYSIS_CONFIG &&

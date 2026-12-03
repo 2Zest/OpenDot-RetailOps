@@ -30,6 +30,7 @@ const actionReceipt = {
     handoffId: 'handoff-01',
     submissionId: 12,
     taskId: 'submission-12',
+    productInputId: 'product-input-12',
   },
   ruleVersion: RETAILOPS_RISK_RULE_VERSION,
   recordedAt: '2026-12-03T00:00:00.000Z',
@@ -57,6 +58,29 @@ describe('Risk Review receipt contract', () => {
     expect(riskReviewReceiptSchema.safeParse({
       ...actionReceipt,
       modelOpinion: { ...actionReceipt.modelOpinion, status: 'UNAVAILABLE' },
+    }).success).toBe(false);
+  });
+
+  it('allows a host failure receipt with no native Reviewer Task but a bound Product Input attempt', () => {
+    const failure = {
+      ...actionReceipt,
+      reviewer: { ...actionReceipt.reviewer, taskId: null, productInputId: 'product-input-timeout' },
+      hardRules: { result: 'UNAVAILABLE' as const, findingCodes: ['REVIEW_TIMEOUT'] },
+      modelOpinion: {
+        authority: 'NON_AUTHORITATIVE' as const,
+        status: 'UNAVAILABLE' as const,
+        summary: 'Reviewer execution did not produce a completed structured opinion.',
+        concerns: [],
+      },
+      decision: 'TIMEOUT' as const,
+      sourceBindings: [source('retailops_get_product', 'tool-failure-01')],
+      trace: { toolCallIds: [] },
+    };
+    expect(riskReviewReceiptSchema.parse(failure)).toEqual(failure);
+    expect(riskReviewTargetStatus('TIMEOUT')).toBe('RISK_TIMEOUT');
+    expect(riskReviewReceiptSchema.safeParse({
+      ...failure,
+      decision: 'PASS',
     }).success).toBe(false);
   });
 
