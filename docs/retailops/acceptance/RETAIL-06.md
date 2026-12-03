@@ -275,3 +275,12 @@ RETAIL-06 继续 IN_PROGRESS，不标记 DONE，不解锁 #28。
 | `git diff --check` | 0 | 通过 |
 
 本轮未运行根全量测试，R20 已记录的根全量固定失败保持原样，不宣称全量通过。真实临期 ACTION_PROPOSED 与非临期 NO_ACTION 均未完成；RETAIL-06 / #27 仍为 IN_PROGRESS，N3 保持 `PARTIAL`，#28 不解锁。
+
+
+### K. R24 新批次授权与预算门禁预检（2026-12-03）
+
+- 用户已批准创建独立最终验收批次：DeepSeek deepseek-flash，最多 12 次请求、累计输入估算 96,000 Token、累计输出 24,576 Token、单次输出最多 2,048 Token、零自动重试。该本地预算不构成供应商美元硬上限；缺失 usage 时费用仍为 UNKNOWN。
+- 旧批次未改动。旧账本路径为 /home/szz_user/.local/state/opendot-retailops-r19-analysis/app/data/db/retailops/retail-06/model-budgets/instance.json，文件权限 0600，本轮只读 SHA-256 为 723633adfe0b0107490b8d567d9146dfef2fbc3d1740b959f010478c46b2e1ae。保留 12 笔 confirmed、1 笔 uncertain；confirmed 输入 40,655（含 cache-read），输出 6,415；实际费用 UNKNOWN。旧实例 127.0.0.1:39483 只读健康检查通过，未停止、重启或复用。
+- 固定源码当前只为 retail-06 提供 14 次 / 64,000 输入 / 16,384 输出 / 2,048 单次输出上限，未发现受支持的实例级限额覆盖。用现有限额创建 R24 账本会超过用户授权边界，因此本轮没有创建新预算账本、没有启动新实例、没有注入 Provider、没有发起模型请求。
+- 现有 R23 SIMULATED 夹具的业务日期为 2026-12-02、数据观察日为 2026-12-01；商品、临期批次、非临期批次及政策拥有独立 Evidence ID，并属于同一 canonical snapshot。临期批次到期日 2026-12-08，非临期批次到期日 2027-06-30。这是已通过的合成产品入口输入，不代表已部署至新的 R24 隔离实例；新实例部署和按实际业务日期的 freshness 校验仍待完成。
+- 继续执行需增加一个固定限额的 retail-06-r24 专属命名空间：仅该明确命名空间可用 12 / 96,000 / 24,576 / 2,048 限额，独立账本和配置指纹；既有 retail-06 限额、旧账本和普通会话语义保持不变。该方案不是通用可调额度或对账系统。当前因共享预算安全门禁尚未支持此范围，R24 真实验收保持 BLOCKED；需确认该最小、专属的实现范围后才能继续。
