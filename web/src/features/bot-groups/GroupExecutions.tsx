@@ -9,6 +9,7 @@ import {
 import { useAuthStore } from '../../stores/auth';
 import type { BotGroupSnapshot } from '../../../../src/bot-groups/types';
 import type { BotHandoffView } from '../../../../src/bot-groups/handoff-types';
+import { buildRuntimeGrantCapabilities } from './runtime-grant-capabilities.js';
 type Post = (path: string, body: Record<string, unknown>) => Promise<unknown>;
 const button = 'min-h-11 rounded-lg border px-3 text-sm disabled:opacity-50';
 const field = 'min-h-11 rounded-lg border bg-background px-3 text-sm';
@@ -454,7 +455,8 @@ function GrantForm({
     [ttl, setTtl] = useState(60),
     [read, setRead] = useState(false),
     [artifact, setArtifact] = useState(false),
-    [deviceRead, setDeviceRead] = useState(false);
+    [deviceRead, setDeviceRead] = useState(false),
+    [retailOpsRiskReview, setRetailOpsRiskReview] = useState(false);
   const [runtime, setRuntime] = useState<'node-durable' | 'cloudflare-durable'>(
     'node-durable',
   );
@@ -475,24 +477,15 @@ function GrantForm({
                 runtime_kind: runtime,
                 max_model_attempts: budget,
                 expires_in_minutes: ttl,
-                tool_capabilities: [
-                  ...(read
-                    ? [
-                        runtime === 'cloudflare-durable'
-                          ? 'inspect_text'
-                          : 'read_workspace_file',
-                      ]
-                    : []),
-                  ...(deviceRead &&
-                  runtime === 'cloudflare-durable' &&
-                  cloudDevicesEnabled
-                    ? ['read_device_file']
-                    : []),
-                  ...(artifact &&
-                  (runtime === 'node-durable' || cloudApprovalsEnabled)
-                    ? ['create_approved_artifact']
-                    : []),
-                ],
+                tool_capabilities: buildRuntimeGrantCapabilities({
+                  runtime,
+                  read,
+                  deviceRead,
+                  artifact,
+                  retailOpsRiskReview,
+                  cloudDevicesEnabled,
+                  cloudApprovalsEnabled,
+                }),
               },
             );
         }}
@@ -509,6 +502,7 @@ function GrantForm({
               setRead(false);
               setDeviceRead(false);
               setArtifact(false);
+              setRetailOpsRiskReview(false);
             }}
           >
             <option value="node-durable">此服务器</option>
@@ -569,6 +563,7 @@ function GrantForm({
             disabled={disabled}
             onChange={(e) => {
               setRead(e.target.checked);
+              if (e.target.checked) setRetailOpsRiskReview(false);
               if (e.target.checked) setDeviceRead(false);
             }}
           />
@@ -584,6 +579,7 @@ function GrantForm({
               disabled={disabled}
               onChange={(event) => {
                 setDeviceRead(event.target.checked);
+                if (event.target.checked) setRetailOpsRiskReview(false);
                 if (event.target.checked) setRead(false);
               }}
             />
@@ -598,10 +594,36 @@ function GrantForm({
               disabled ||
               (runtime === 'cloudflare-durable' && !cloudApprovalsEnabled)
             }
-            onChange={(e) => setArtifact(e.target.checked)}
+            onChange={(e) => {
+              setArtifact(e.target.checked);
+              if (e.target.checked) setRetailOpsRiskReview(false);
+            }}
           />
           创建逐次审批的私有文本成果
         </label>
+        {runtime === 'node-durable' && (
+          <label className="flex min-h-11 items-center gap-2">
+            <input
+              type="checkbox"
+              checked={retailOpsRiskReview}
+              disabled={disabled}
+              onChange={(event) => {
+                setRetailOpsRiskReview(event.target.checked);
+                if (event.target.checked) {
+                  setRead(false);
+                  setDeviceRead(false);
+                  setArtifact(false);
+                }
+              }}
+            />
+            仅授予 RetailOps 冻结草案读取与结构化风控提交
+          </label>
+        )}
+        {retailOpsRiskReview && (
+          <p className="text-xs text-muted-foreground">
+            固定两项能力：读取本次 Handoff 指定草案、提交结构化审查意见；不授予文件、MCP、审批或价格执行权限。
+          </p>
+        )}
         <p className="text-xs text-muted-foreground">
           默认无工具权限；使用群主当前配置的模型。本次授权绑定当前
           Bot、工作区、模型与预算。重新授权会停止旧授权的未完成任务。任务结果会共享给当前群成员。

@@ -94,7 +94,7 @@ N0 未启动服务、未访问 Provider、未触碰运行数据库、未调用�
 - 上游依赖：#18、#24、#27 均 CLOSED/DONE；历史 #27 PARTIAL 及 UNKNOWN 费用仍按原记录保留。
 - R27 批准：RetailOps 包内 N0 文件清单、SQLite v4 migration、src/personal-agent/product-runtime.ts、tests/retailops-risk-review-handoff.test.ts。
 - 后续单独批准：src/personal-agent/durable-runtime.ts 的 completed Submission 原生只读结果 seam；src/bot-groups/handoff-store.ts 的两个且仅两个 Reviewer Grant 能力。
-- 未授权改动范围：Handoff 调度/服务、路由、前端、Agent Runner、Cloud Agent、全局配置、根依赖/锁文件、根数据库 Schema。
+- 未授权改动范围：Handoff 调度/服务、路由、通用授权 UI、Agent Runner、Cloud Agent、全局配置、根依赖/锁文件、根数据库 Schema。例外：2026-12-03 用户批准仅增加 Node Durable 专用 RetailOps Reviewer 授权选项；后端能力固定为 `retailops_read_risk_review_draft` 与 `retailops_submit_risk_review`，互斥于通用文件/成果权限，不改变默认授权。
 - 未调用真实模型，未使用真实零售数据；产品入口使用临时 SQLite、SIMULATED fixture 和合成 Anthropic SSE Provider。
 
 ## 8. N1–N6 执行回执（2026-12-03）
@@ -117,12 +117,13 @@ N0 未启动服务、未访问 Provider、未触碰运行数据库、未调用�
 - 原始真实模型需求未执行：本节点仅合成 Provider 验收。后续真实 Reviewer 验收仍须另行申请预算并获批。
 
 
-## 9. 后续真实 Reviewer Handoff 方案（待单独批准）
+## 9. 真实 Reviewer Handoff 方案与执行状态（2026-12-03）
 
 当前代码和产品入口已通过合成 Provider 验收；本节是预算申请草案，不授权启动服务、发送真实请求或读取凭据。
 
 - 目标：对一个 ACTION_PROPOSED 冻结修订执行一次真实 Reviewer Handoff；上游 Analysis 输入使用相同正式产品入口和 SIMULATED fixture，由合成 Provider 生成并持久化原生工具结果，不额外消耗真实模型调用。
 - 隔离：独立 Reviewer Profile、Node Durable Session、Conversation、Submission 和 Task；仅授予 retailops_read_risk_review_draft 与 retailops_submit_risk_review 两项能力；禁止其他工具、审批、执行与真实商户数据。
 - 预算提案：最多 3 次上游请求、累计输入估算 12,000 Token、累计输出 1,536 Token、每次输出最多 512 Token、零自动重试。预期顺序为读取冻结草案、提交结构化意见、返回最终答复；若运行前预计会超过额度则不发请求，若 usage 缺失/非法、结果不确定或预算门禁触发则立即停止并保留账本。
-- 价格参考：按 DeepSeek 官方当前 deepseek-flash 峰值未缓存输入 $0.30/百万 Token 与输出 $1.20/百万 Token 粗算，token 上限对应约 $0.00545；实际计费仍以 Provider usage/账单为准，且本地预算不是 Provider 的美元硬上限。[DeepSeek 官方模型与价格](https://api-docs.deepseek.com/quick_start/pricing/)
-- 本申请尚未获准；真实 Reviewer 验收保持 NOT_RUN。批准前不配置或调用真实 Provider。
+- 价格参考：按 DeepSeek 官方 deepseek-flash 未缓存输入 $0.30/百万 Token 与输出 $1.20/百万 Token 粗算，令牌上限约 $0.00545；实际费用以 Provider usage/账单为准，本地预算不是美元硬上限。
+- 用户已批准该独立真实验收预算（3 请求、输入估算 12,000、累计输出 1,536、单次 512、零自动重试），并已在 39485 隔离实例的安全 UI 配置 DeepSeek。
+- 用户亦批准 60 分钟、最多 3 次的 Node Durable 一次性授权；授权仅含上述两项精确 Reviewer 能力，不含通用文件、MCP、审批或执行权限。提交授权及发送单次 Handoff 均须遵守界面上的即时确认。真实 Handoff 尚未提交；真实模型结论保持 NOT_RUN。
