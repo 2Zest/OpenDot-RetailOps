@@ -73,9 +73,19 @@ import {
   type SubmissionId,
 } from '@earendil-works/pi-durable';
 import { DATA_DIR, STORE_DIR } from '../config.js';
+import { assertRetailOpsAnalysisTool, retailOpsAnalysisConfig, type RetailOpsAnalysisConfig, type RetailOpsAnalysisScope } from './retailops-analysis-policy.js';
 import {
   createRetailOpsReadTools,
   createRetailOpsValidationMarkdownSnapshot,
+  createRetailOpsSubmitAnalysisDraftTool,
+  digestAnalysisData,
+  ANALYSIS_AGENT_PROFILE,
+  analysisToolNameSchema,
+  analysisToolResultBindingSchema,
+  submitAnalysisDraftCommandSchema,
+  DraftRevisionApplicationService,
+  SqliteDraftRevisionRepository,
+  withRetailOpsTransaction,
   openRetailOpsDatabase,
   SqliteBatchRepository,
   SqliteDraftRepository,
@@ -84,6 +94,7 @@ import {
   SqlitePolicyRepository,
   SqliteProductRepository,
   SqlitePublicHistoryRepository,
+  type TrustedAnalysisToolResult,
 } from '../../apps/retailops/dist/index.js';
 import {
   getAgent,
@@ -106,7 +117,10 @@ import {
   readDurableValidationFixture,
 } from './durable-validation-policy.js';
 import { reserveDurableValidationModelRequest } from './durable-validation-budget.js';
-import { waitAtDurableValidationTestBarrier } from './durable-validation-test-barrier.js';
+import {
+  waitAtDurableValidationTestBarrier,
+  waitAtRetailOpsAnalysisRecoveryTestBarrier,
+} from './durable-validation-test-barrier.js';
 import { logger } from '../logger.js';
 import { mcpDigest } from '../mcp-contract.js';
 import { codingMcp } from './coding-mcp-service.js';
@@ -272,13 +286,16 @@ import {
 // Capture the trusted Durable fixture mode before the service accepts requests.
 const DURABLE_VALIDATION_CONFIG = durableValidationConfig(DATA_DIR);
 const RETAILOPS_VALIDATION_MODE = process.env.MINICLAW_RETAILOPS_VALIDATION_MODE;
+const RETAILOPS_ANALYSIS_CONFIG = retailOpsAnalysisConfig();
 if (
   RETAILOPS_VALIDATION_MODE !== undefined &&
   RETAILOPS_VALIDATION_MODE !== 'false' &&
   RETAILOPS_VALIDATION_MODE !== 'true'
 )
   throw new Error('RetailOps validation mode configuration rejected');
-if (DURABLE_VALIDATION_CONFIG && RETAILOPS_VALIDATION_MODE === 'true')
+if (DURABLE_VALIDATION_CONFIG && RETAILOPS_VALIDATION_MODE === 'true'
+  || DURABLE_VALIDATION_CONFIG && RETAILOPS_ANALYSIS_CONFIG
+  || RETAILOPS_VALIDATION_MODE === 'true' && RETAILOPS_ANALYSIS_CONFIG)
   throw new Error('Durable validation modes are mutually exclusive');
 
 type RetailOpsReadDatabase = ReturnType<typeof openRetailOpsDatabase>;
@@ -296,6 +313,7 @@ type RetailOpsValidationScope = {
 function retailOpsValidationDisablesPrivateMemory(): boolean {
   return (
     DURABLE_VALIDATION_CONFIG !== undefined ||
+    RETAILOPS_ANALYSIS_CONFIG !== undefined ||
     retailOpsValidationScope() !== undefined
   );
 }
@@ -386,6 +404,26 @@ function assertRetailOpsValidationProvider(
     throw new Error('RetailOps validation Provider must use HTTPS');
 }
 
+function assertRetailOpsAnalysisProvider(
+  analysis: RetailOpsAnalysisConfig | undefined,
+  runtime: { readonly provider_id: string | null },
+  model: { readonly modelId: string },
+  configuration: { readonly id: string; readonly api: string; readonly baseUrl: string; readonly modelId: string },
+): void {
+  if (!analysis) return;
+  if (runtime.provider_id !== analysis.providerId || configuration.id !== analysis.providerId
+    || model.modelId !== analysis.modelId || configuration.modelId !== analysis.modelId
+    || configuration.api !== analysis.api || configuration.baseUrl !== analysis.baseUrl)
+    throw new Error('RetailOps analysis Provider pin mismatch');
+  if (process.env.NODE_ENV !== 'test') {
+    const endpoint = new URL(configuration.baseUrl);
+    if (configuration.api !== 'anthropic-messages' || endpoint.protocol !== 'https:'
+      || endpoint.hostname !== 'api.deepseek.com' || endpoint.pathname.replace(/\/$/u, '') !== '/anthropic'
+      || configuration.modelId !== 'deepseek-flash')
+      throw new Error('RetailOps analysis Provider pin rejected');
+  }
+}
+
 function retailOpsReadStoreAllowlist(): number[] | undefined {
   const raw = process.env.MINICLAW_RETAILOPS_READ_STORE_IDS;
   if (raw === undefined || raw.trim() === '') return undefined;
@@ -439,14 +477,337 @@ function retailOpsReadDb(): RetailOpsReadDatabase {
   }
 }
 
+const retailOpsAnalysisResultDetailsKind =
+  'opendot.retailops-analysis-tool-result.v1';
+
+function analysisRecord(
+  value: unknown,
+): Record<string, any> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, any>
+    : undefined;
+}
+
+/** Keep full authoritative tool results in the native Pi Durable details
+ * channel while sending a decision-sized projection to the model. Pi Durable
+ * persists details on ToolResultEntry but excludes them from model messages. */
+function modelVisibleAnalysisToolResult(
+  toolName: string,
+  visible: Record<string, unknown>,
+  binding: ReturnType<typeof analysisToolResultBindingSchema.parse>,
+): Record<string, unknown> {
+  if (toolName !== 'retailops_measure_markdown') {
+    const output = { ...visible };
+    delete output.analysisResultBinding;
+    output.toolName = binding.toolName;
+    output.toolCallId = binding.toolCallId;
+    return output;
+  }
+
+  const result = analysisRecord(visible.result);
+  if (!result) {
+    const output = { ...visible };
+    delete output.analysisResultBinding;
+    return output;
+  }
+  const snapshot = analysisRecord(result.inputSnapshot);
+  const policy = analysisRecord(snapshot?.policy);
+  const candidates = Array.isArray(result.candidates)
+    ? result.candidates.map((value) => {
+        const candidate = analysisRecord(value) ?? {};
+        const metrics = analysisRecord(candidate.metrics);
+        return {
+          inputOrdinal: candidate.inputOrdinal,
+          discountAmount: candidate.discountAmount,
+          proposedPrice: candidate.proposedPrice,
+          status: candidate.status,
+          hardRulesPassed: candidate.hardRulesPassed,
+          reasonCodes: candidate.reasonCodes,
+          metrics: metrics
+            ? {
+                simulatedSoldQty: metrics.simulatedSoldQty,
+                remainingAfterSalesQty: metrics.remainingAfterSalesQty,
+                reportedLossQty: metrics.reportedLossQty,
+                endingQty: metrics.endingQty,
+                contribution: metrics.contribution,
+                simulatedLossCostExposure: metrics.simulatedLossCostExposure,
+              }
+            : null,
+        };
+      })
+    : [];
+
+  return {
+    status: visible.status,
+    dataClassification: visible.dataClassification,
+    analysisResultRef: binding.resultRef,
+    analysisDataDigest: binding.resultDigest,
+    toolName: binding.toolName,
+    toolCallId: binding.toolCallId,
+    evidence: {
+      evidenceIds: binding.evidenceIds,
+      sourceKinds: binding.sourceKinds,
+      observedAt: binding.observedAt,
+      freshness: binding.freshness,
+    },
+    result: {
+      contractVersion: result.contractVersion,
+      formulaVersion: result.formulaVersion,
+      status: result.status,
+      businessApproval: result.businessApproval,
+      executionAuthority: result.executionAuthority,
+      reasonCodes: result.reasonCodes,
+      inputSnapshot: snapshot
+        ? {
+            batchId: snapshot.batchId,
+            asOf: snapshot.asOf,
+            openingQty: snapshot.openingQty,
+            basePrice: analysisRecord(snapshot.basePrice)?.value,
+            unitCost: analysisRecord(snapshot.unitCost)?.value,
+            policy: policy
+              ? { id: policy.id, revision: policy.revision }
+              : null,
+          }
+        : null,
+      candidates,
+      assumptions: result.assumptions,
+      claims: result.claims,
+    },
+  };
+}
+
+function persistedAnalysisToolPayload(
+  details: unknown,
+  outputText: string,
+): Record<string, unknown> {
+  let decoded: unknown;
+  const detailRecord = analysisRecord(details);
+  if (detailRecord?.kind === retailOpsAnalysisResultDetailsKind) {
+    decoded = detailRecord.payload;
+  } else {
+    try {
+      decoded = JSON.parse(outputText);
+    } catch {
+      throw new Error('RETAILOPS_ANALYSIS_NATIVE_RESULT_INVALID');
+    }
+  }
+  const payload = analysisRecord(decoded);
+  if (!payload) throw new Error('RETAILOPS_ANALYSIS_NATIVE_RESULT_INVALID');
+  return payload;
+}
+
 function activeRetailOpsAdmin(ownerId: string): boolean {
   return hasActiveRetailOpsAdminAuthority(getUserById(ownerId));
+}
+
+function collectAnalysisResultMetadata(
+  value: unknown,
+  evidenceExists: (id: string) => boolean,
+): { evidenceIds: string[]; sourceKinds: string[]; observedAt: string[]; stale: boolean } {
+  const evidenceIds = new Set<string>();
+  const sourceKinds = new Set<string>();
+  const observedAt = new Set<string>();
+  const seen = new WeakSet<object>();
+  let nodes = 0;
+  let stale = false;
+  const visit = (entry: unknown, depth: number) => {
+    if (entry === null || typeof entry !== 'object' || depth > 32 || nodes++ > 20_000) return;
+    if (seen.has(entry)) return;
+    seen.add(entry);
+    if (Array.isArray(entry)) {
+      for (const item of entry) visit(item, depth + 1);
+      return;
+    }
+    const record = entry as Record<string, unknown>;
+    if (Array.isArray(record.evidenceIds)) {
+      for (const id of record.evidenceIds)
+        if (typeof id === 'string' && evidenceExists(id)) evidenceIds.add(id);
+    }
+    if (typeof record.sourceKind === 'string'
+      && ['PUBLIC_HISTORICAL', 'DERIVED', 'SIMULATED', 'LIVE_DEVICE'].includes(record.sourceKind))
+      sourceKinds.add(record.sourceKind);
+    if (typeof record.observedAt === 'string') observedAt.add(record.observedAt);
+    if (record.freshness === 'STALE' || record.freshness === 'FUTURE_OR_UNKNOWN') stale = true;
+    if (Array.isArray(record.items)) {
+      for (const item of record.items) {
+        if (item && typeof item === 'object' && !Array.isArray(item)) {
+          const row = item as Record<string, unknown>;
+          if (typeof row.id === 'string' && evidenceExists(row.id)) evidenceIds.add(row.id);
+        }
+      }
+    }
+    for (const child of Object.values(record)) visit(child, depth + 1);
+  };
+  visit(value, 0);
+  return {
+    evidenceIds: [...evidenceIds],
+    sourceKinds: [...sourceKinds].sort(),
+    observedAt: [...observedAt].sort(),
+    stale,
+  };
+}
+
+const retailOpsReadSuccessStatus = {
+  retailops_get_product: 'FOUND',
+  retailops_get_batch: 'FOUND',
+  retailops_estimate_demand: 'COMPLETED',
+  retailops_measure_markdown: 'PROPOSAL',
+} as const;
+
+const retailOpsReadFailureCodes = new Set([
+  'INVALID_ARGUMENTS',
+  'NOT_FOUND',
+  'OUT_OF_SCOPE',
+  'DATA_SOURCE_UNAVAILABLE',
+  'SOURCE_AMBIGUOUS',
+  'DATA_INTEGRITY_ERROR',
+  'TOOL_CANCELLED',
+  'TOOL_TIMEOUT',
+]);
+
+function retailOpsReadSuccessStatusFor(toolName: string): string | undefined {
+  switch (toolName) {
+    case 'retailops_get_product': return retailOpsReadSuccessStatus.retailops_get_product;
+    case 'retailops_get_batch': return retailOpsReadSuccessStatus.retailops_get_batch;
+    case 'retailops_estimate_demand': return retailOpsReadSuccessStatus.retailops_estimate_demand;
+    case 'retailops_measure_markdown': return retailOpsReadSuccessStatus.retailops_measure_markdown;
+    default: return undefined;
+  }
+}
+
+function isStructuredRetailOpsReadFailure(
+  value: Record<string, unknown>,
+): boolean {
+  return value.status === 'REJECTED'
+    && typeof value.code === 'string'
+    && retailOpsReadFailureCodes.has(value.code);
+}
+
+function retailOpsAnalysisTaskBinding(source: {
+  readonly inputs: readonly { readonly submissionId: number }[];
+  readonly generationTaskId: number;
+  readonly toolTaskId: number;
+}): { taskId: string; submissionId: number; generationTaskId: number; toolTaskId: number } {
+  if (source.inputs.length !== 1 || !Number.isSafeInteger(source.inputs[0]?.submissionId))
+    throw new Error('RETAILOPS_ANALYSIS_REQUIRES_ONE_NATIVE_SUBMISSION');
+  const submissionId = source.inputs[0]!.submissionId;
+  return {
+    taskId: 'submission-' + submissionId,
+    submissionId,
+    generationTaskId: source.generationTaskId,
+    toolTaskId: source.toolTaskId,
+  };
+}
+
+type RetailOpsAnalysisDraftReceipt =
+  | {
+      readonly kind: 'saved';
+      readonly draftId: string;
+      readonly revision: number;
+      readonly digest: string;
+      readonly disposition: 'NO_ACTION' | 'ACTION_PROPOSED';
+    }
+  | { readonly kind: 'not_found' | 'unavailable' };
+
+/** Resolve only the host-persisted DraftRevision bound to this Product Session
+ * and native Submission. The model transcript remains untouched; this receipt
+ * is appended only to the user-facing Product result. */
+function findRetailOpsAnalysisDraftReceipt(
+  sessionId: string,
+  submissionId: number,
+): RetailOpsAnalysisDraftReceipt {
+  if (!Number.isSafeInteger(submissionId) || submissionId <= 0)
+    return { kind: 'unavailable' };
+  try {
+    const database = retailOpsReadDb();
+    const taskId = 'submission-' + submissionId;
+    const matches = database.prepare(
+      "SELECT draft_id, revision FROM draft_revisions " +
+      "WHERE json_extract(payload, '$.trace.sessionId') = ? " +
+      "AND json_extract(payload, '$.trace.taskId') = ?",
+    ).all(sessionId, taskId) as { draft_id: string; revision: number }[];
+    if (matches.length === 0) return { kind: 'not_found' };
+    if (matches.length !== 1) return { kind: 'unavailable' };
+
+    const match = matches[0]!;
+    const revisions = new SqliteDraftRevisionRepository(database);
+    const revision = revisions.findRevisionByDraftIdAndNumber(
+      match.draft_id,
+      match.revision,
+    );
+    const draft = new SqliteDraftRepository(database).findById(match.draft_id);
+    if (
+      !revision ||
+      !draft ||
+      revision.trace.sessionId !== sessionId ||
+      revision.trace.taskId !== taskId ||
+      revision.initialStatus !== 'DRAFTED' ||
+      revisions.getCurrentStatus(revision.draftId, revision.revision) !== 'DRAFTED' ||
+      draft.status !== 'DRAFTED' ||
+      revision.content.analysisDecision?.disposition !== draft.analysisDecision?.disposition
+    )
+      return { kind: 'unavailable' };
+
+    const disposition = draft.analysisDecision?.disposition;
+    if (disposition === 'NO_ACTION') {
+      if (draft.operationIds.length !== 0) return { kind: 'unavailable' };
+    } else if (disposition === 'ACTION_PROPOSED') {
+      if (draft.operationIds.length !== 1) return { kind: 'unavailable' };
+      const operation = new SqliteOperationRepository(database).findById(
+        draft.operationIds[0]!,
+      );
+      if (!operation || operation.status !== 'PROPOSED')
+        return { kind: 'unavailable' };
+    } else {
+      return { kind: 'unavailable' };
+    }
+
+    return {
+      kind: 'saved',
+      draftId: draft.id,
+      revision: revision.revision,
+      digest: revision.canonicalDigest,
+      disposition,
+    };
+  } catch {
+    return { kind: 'unavailable' };
+  }
+}
+
+function appendRetailOpsAnalysisDraftReceipt(
+  modelReply: string,
+  sessionId: string,
+  submissionId: number,
+): string {
+  const receipt = findRetailOpsAnalysisDraftReceipt(sessionId, submissionId);
+  const text = receipt.kind === 'saved'
+    ? [
+        '宿主草案回执（以已验证的 Draft/Revision 持久化状态为准）：',
+        '已保存 ' + receipt.disposition + ' 草案 ' + receipt.draftId +
+          '，revision ' + receipt.revision + '，状态 DRAFTED；canonical digest ' + receipt.digest + '。',
+        receipt.disposition === 'NO_ACTION'
+          ? 'Operations 为空；未审批、未执行调价。'
+          : '关联 Operation 保持 PROPOSED；未审批、未执行调价。',
+      ].join('\n')
+    : receipt.kind === 'not_found'
+      ? '宿主草案回执：未发现与本次 Session/Submission 匹配的有效 DRAFTED 修订，不能据模型文字确认已保存。'
+      : '宿主草案回执：目前无法验证本次 Draft/Revision 状态，保存结果未确认。';
+  return modelReply + (modelReply.endsWith('\n') ? '' : '\n') + '\n---\n' + text;
 }
 
 function createRetailOpsPiParameters(
   name: string,
   validationScope?: RetailOpsValidationScope,
+  analysisScopes?: readonly RetailOpsAnalysisScope[],
 ) {
+  const activeScope = analysisScopes?.[0] ?? validationScope;
+  const scopedString = (key: 'productId' | 'batchId' | 'policyId' | 'policyRevision', legacy?: string) => {
+    const values = analysisScopes?.map((scope) => scope[key]);
+    if (values?.length) return values.length === 1
+      ? Type.Literal(values[0]!)
+      : Type.Union(values.map((value) => Type.Literal(value)));
+    return legacy ? Type.Literal(legacy) : Type.String({ minLength: 1, maxLength: 128 });
+  };
   const dateWindow = () =>
     Type.Object({
       start: Type.String(),
@@ -455,23 +816,19 @@ function createRetailOpsPiParameters(
   switch (name) {
     case 'retailops_get_product':
       return Type.Object({
-        productId: validationScope
-          ? Type.Literal(validationScope.productId)
-          : Type.String({ minLength: 1, maxLength: 128 }),
+        productId: scopedString('productId', validationScope?.productId),
       });
     case 'retailops_get_batch':
       return Type.Object({
-        batchId: validationScope
-          ? Type.Literal(validationScope.batchId)
-          : Type.String({ minLength: 1, maxLength: 128 }),
+        batchId: scopedString('batchId', validationScope?.batchId),
       });
     case 'retailops_estimate_demand':
       return Type.Object({
-        storeId: validationScope
-          ? Type.Literal(validationScope.storeId)
+        storeId: activeScope
+          ? Type.Literal(activeScope.storeId)
           : Type.Number({ minimum: 0 }),
-        skuId: validationScope
-          ? Type.Literal(validationScope.skuId)
+        skuId: activeScope
+          ? Type.Literal(activeScope.skuId)
           : Type.Number({ minimum: 0 }),
         method: Type.Union([
           Type.Literal('HISTORICAL_MEAN'),
@@ -482,21 +839,14 @@ function createRetailOpsPiParameters(
       });
     case 'retailops_measure_markdown':
       return Type.Object({
-        batchId: validationScope
-          ? Type.Literal(validationScope.batchId)
-          : Type.String({ minLength: 1, maxLength: 128 }),
-        policyId: validationScope
-          ? Type.Literal(validationScope.policyId)
-          : Type.String({ minLength: 1, maxLength: 128 }),
-        policyRevision: validationScope
-          ? Type.Literal(validationScope.policyRevision)
-          : Type.String({ minLength: 1, maxLength: 128 }),
+        batchId: scopedString('batchId', validationScope?.batchId),
+        policyId: scopedString('policyId', validationScope?.policyId),
+        policyRevision: scopedString('policyRevision', validationScope?.policyRevision),
       });
     default:
       throw new Error('Unknown RetailOps read tool registration');
   }
 }
-
 type Owner = {
   adapter: PiDurableRuntimeAdapter;
   conversationId: ConversationId;
@@ -1258,6 +1608,11 @@ export class ProductRuntimeService {
     const runtime = this.authorize(sessionId);
     const validationConfig = DURABLE_VALIDATION_CONFIG;
     const validationScope = retailOpsValidationScope();
+    const analysisConfig = RETAILOPS_ANALYSIS_CONFIG;
+    const analysisScope = analysisConfig?.scope;
+    const analysisScopes = analysisConfig?.scopes ?? [];
+    if (analysisConfig && validationScope)
+      throw new Error('RetailOps validation modes are mutually exclusive');
     if (validationConfig && validationScope)
       throw new Error('Durable validation modes are mutually exclusive');
     if (
@@ -1271,7 +1626,7 @@ export class ProductRuntimeService {
         'Durable validation excludes Goal, Group and Handoff Sessions',
       );
     if (
-      validationScope &&
+      (validationScope || analysisScope) &&
       (runtime.goal_id ||
         memberSessionLease(sessionId) ||
         groupSessionOrigin(sessionId) ||
@@ -1280,6 +1635,7 @@ export class ProductRuntimeService {
       throw new Error('RetailOps validation requires a standalone Session');
     const authorize = (tool?: string) => {
       if (validationConfig && tool) assertDurableValidationTool(tool);
+      if (analysisConfig && tool) assertRetailOpsAnalysisTool(tool);
       this.assertNodeOwnership(sessionId);
       assertBotHandoffAuthority(sessionId, { execute: true, tool });
       this.authorize(sessionId);
@@ -1300,11 +1656,11 @@ export class ProductRuntimeService {
     const messagesDigest = (messages: unknown) =>
       createHash('sha256').update(JSON.stringify(messages)).digest('hex');
     const deviceImages = new EphemeralDeviceImages();
-    const { models, model, instructions, visionInput } = createProductModels(
+    const { models, model, instructions: baseInstructions, visionInput } = createProductModels(
       runtime,
       authorize,
       async (context, request) => {
-        if (validationConfig || validationScope) {
+        if (validationConfig || validationScope || analysisScope) {
           if (validationConfig)
             await waitAtDurableValidationTestBarrier({
               storeDir: STORE_DIR,
@@ -1314,10 +1670,10 @@ export class ProductRuntimeService {
           return reserveDurableValidationModelRequest({
             storeDir: STORE_DIR,
             sessionId,
-            configFingerprint: runtime.config_fingerprint,
+            configFingerprint: analysisConfig?.budgetFingerprint ?? runtime.config_fingerprint,
             modelId: model.modelId,
             request,
-            ledgerNamespace: validationScope ? 'retail-04' : '00b-02v',
+            ledgerNamespace: analysisConfig?.budgetNamespace ?? (validationScope ? 'retail-04' : '00b-02v'),
           });
         }
         if (memberSessionLease(sessionId)) {
@@ -1403,9 +1759,19 @@ export class ProductRuntimeService {
       },
       deviceImages,
     );
+    const instructions = analysisScope
+      ? baseInstructions + '\n\n' + ANALYSIS_AGENT_PROFILE.instructions
+      : baseInstructions;
     if (validationScope)
       assertRetailOpsValidationProvider(
         validationScope,
+        runtime,
+        model,
+        productModelConfiguration(runtime.workspace_jid, runtime.provider_id),
+      );
+    if (analysisConfig)
+      assertRetailOpsAnalysisProvider(
+        analysisConfig,
         runtime,
         model,
         productModelConfiguration(runtime.workspace_jid, runtime.provider_id),
@@ -1802,13 +2168,14 @@ export class ProductRuntimeService {
       },
     });
     const retailOpsTools = validationConfig ? [] : (() => {
+      const scopedRetailOps = analysisScope ?? validationScope;
       const configuredStoreIds = retailOpsReadStoreAllowlist();
-      const storeIds = validationScope
-        ? [validationScope.storeId]
-        : configuredStoreIds;
+      const storeIds = analysisConfig
+        ? [...new Set(analysisScopes.map((scope) => scope.storeId))]
+        : scopedRetailOps ? [scopedRetailOps.storeId] : configuredStoreIds;
       const isAdmin = activeRetailOpsAdmin(runtime.owner_user_id);
-      if (validationScope && !isAdmin)
-        throw new Error('RetailOps validation requires an active admin');
+      if (scopedRetailOps && !isAdmin)
+        throw new Error('RetailOps analysis/validation requires an active admin');
       if (!storeIds || !isAdmin) return [];
       const database = retailOpsReadDb();
       const repositories = {
@@ -1823,7 +2190,7 @@ export class ProductRuntimeService {
         repositories,
         publicHistory: new SqlitePublicHistoryRepository(database),
         asOf: () =>
-          validationScope
+          scopedRetailOps
             ? {
                 basis: 'DATE_ONLY',
                 value: new Date().toISOString().slice(0, 10),
@@ -1833,21 +2200,31 @@ export class ProductRuntimeService {
                 basis: 'INSTANT',
                 value: new Date().toISOString(),
               },
-        ...(validationScope
+        ...(scopedRetailOps
           ? {
               markdownSnapshotResolver: (request) => {
-                const batch = repositories.batches.findById(request.batchId);
-                const policy = repositories.policies.findByIdAndRevision(
-                  request.policyId,
-                  request.policyRevision,
-                );
+                const authorizedScope = analysisConfig?.scopes.find((scope) =>
+                    scope.batchId === request.batchId
+                    && scope.policyId === request.policyId
+                    && scope.policyRevision === request.policyRevision);
+                const permitted = analysisConfig
+                  ? authorizedScope !== undefined
+                  : !!validationScope
+                    && validationScope.batchId === request.batchId
+                    && validationScope.policyId === request.policyId
+                    && validationScope.policyRevision === request.policyRevision;
+                const batch = permitted ? repositories.batches.findById(request.batchId) : undefined;
+                const policy = permitted
+                  ? repositories.policies.findByIdAndRevision(request.policyId, request.policyRevision)
+                  : undefined;
                 if (!batch || !policy)
-                  throw new Error('RetailOps validation fixture is unavailable');
+                  throw new Error('RetailOps scoped calculation fixture is unavailable');
                 return createRetailOpsValidationMarkdownSnapshot({
                   batch,
                   policy,
                   asOf: request.asOf,
                   signal: request.signal,
+                  ...(authorizedScope ? { authorizedScope } : {}),
                 });
               },
             }
@@ -1855,22 +2232,23 @@ export class ProductRuntimeService {
         allowedStoreIds: storeIds,
         canReadProduct: (product) =>
           activeRetailOpsAdmin(runtime.owner_user_id) &&
-          (!validationScope || product.id === validationScope.productId),
+          (analysisConfig
+            ? analysisScopes.some((scope) => product.id === scope.productId)
+            : !scopedRetailOps || product.id === scopedRetailOps.productId),
         canReadBatch: (batch) =>
           activeRetailOpsAdmin(runtime.owner_user_id) &&
-          (!validationScope || batch.id === validationScope.batchId),
+          (analysisConfig
+            ? analysisScopes.some((scope) => batch.id === scope.batchId && batch.productId === scope.productId)
+            : !scopedRetailOps || batch.id === scopedRetailOps.batchId),
         canReadPolicy: (policy) =>
           activeRetailOpsAdmin(runtime.owner_user_id) &&
-          (!validationScope ||
-            (policy.id === validationScope.policyId &&
-              policy.revision === validationScope.policyRevision)),
+          (analysisConfig
+            ? analysisScopes.some((scope) => policy.id === scope.policyId && policy.revision === scope.policyRevision)
+            : !scopedRetailOps || (policy.id === scopedRetailOps.policyId && policy.revision === scopedRetailOps.policyRevision)),
       });
       if (
-        validationScope &&
-        definitions
-          .map(({ name }) => name)
-          .sort()
-          .join(',') !==
+        scopedRetailOps &&
+        definitions.map(({ name }) => name).sort().join(',') !==
           [
             'retailops_estimate_demand',
             'retailops_get_batch',
@@ -1878,65 +2256,251 @@ export class ProductRuntimeService {
             'retailops_measure_markdown',
           ].join(',')
       )
-        throw new Error('RetailOps validation tool allowlist mismatch');
-      return definitions.map((definition) =>
+        throw new Error('RetailOps scoped read tool allowlist mismatch');
+
+      const verifyRetailOpsAuthority = () => {
+        if (!activeRetailOpsAdmin(runtime.owner_user_id))
+          throw new Error('RETAILOPS_READ_AUTHORITY_REVOKED');
+        if (JSON.stringify(retailOpsValidationScope()) !== JSON.stringify(validationScope))
+          throw new Error('RETAILOPS_VALIDATION_SCOPE_CHANGED');
+        if (JSON.stringify(retailOpsAnalysisConfig()) !== JSON.stringify(analysisConfig))
+          throw new Error('RETAILOPS_ANALYSIS_SCOPE_CHANGED');
+      };
+
+      const registeredReads = definitions.map((definition) =>
         defineTool({
           name: definition.name,
           description: definition.description,
-          parameters: createRetailOpsPiParameters(
-            definition.name,
-            validationScope,
-          ),
+          parameters: createRetailOpsPiParameters(definition.name, scopedRetailOps, analysisConfig?.scopes),
           replay: 'safe',
           async execute(args, api, context) {
             const verify = await authorizeTool(definition.name, api);
-            const verifyRetailOpsAuthority = () => {
+            const verifyAuthority = () => {
               verify();
-              if (!activeRetailOpsAdmin(runtime.owner_user_id))
-                throw new Error('RETAILOPS_READ_AUTHORITY_REVOKED');
-              if (
-                JSON.stringify(retailOpsValidationScope()) !==
-                JSON.stringify(validationScope)
-              )
-                throw new Error('RETAILOPS_VALIDATION_SCOPE_CHANGED');
+              verifyRetailOpsAuthority();
             };
+            const analysisSourceBefore = analysisScope
+              ? await adapter.productToolSource(api.conversationId, api.taskId)
+              : undefined;
+            const analysisTaskBefore = analysisSourceBefore
+              ? retailOpsAnalysisTaskBinding(analysisSourceBefore)
+              : undefined;
             const result = await executeRetailOpsReadWithAuthorization(
-              verifyRetailOpsAuthority,
+              verifyAuthority,
               () => {
-                if (
-                  validationScope &&
-                  ((definition.name === 'retailops_get_product' &&
-                    (args as { productId?: unknown }).productId !==
-                      validationScope.productId) ||
-                    (definition.name === 'retailops_get_batch' &&
-                      (args as { batchId?: unknown }).batchId !==
-                        validationScope.batchId) ||
-                    (definition.name === 'retailops_estimate_demand' &&
-                      ((args as { storeId?: unknown }).storeId !==
-                        validationScope.storeId ||
-                        (args as { skuId?: unknown }).skuId !==
-                          validationScope.skuId)) ||
-                    (definition.name === 'retailops_measure_markdown' &&
-                      ((args as { batchId?: unknown }).batchId !==
-                        validationScope.batchId ||
-                        (args as { policyId?: unknown }).policyId !==
-                          validationScope.policyId ||
-                        (args as { policyRevision?: unknown })
-                          .policyRevision !== validationScope.policyRevision)))
-                )
-                  throw new Error('RETAILOPS_VALIDATION_SCOPE_REJECTED');
-                return definition.execute(args, {
-                  signal: context.abortSignal,
-                });
+                const argsRecord = args as Record<string, unknown>;
+                const inScope = analysisConfig
+                  ? analysisScopes.some((scope) =>
+                    (definition.name !== 'retailops_get_product' || argsRecord.productId === scope.productId)
+                    && (definition.name !== 'retailops_get_batch' || argsRecord.batchId === scope.batchId)
+                    && (definition.name !== 'retailops_estimate_demand'
+                      || (argsRecord.storeId === scope.storeId && argsRecord.skuId === scope.skuId))
+                    && (definition.name !== 'retailops_measure_markdown'
+                      || (argsRecord.batchId === scope.batchId && argsRecord.policyId === scope.policyId
+                        && argsRecord.policyRevision === scope.policyRevision)))
+                  : !scopedRetailOps
+                    || ((definition.name !== 'retailops_get_product' || argsRecord.productId === scopedRetailOps.productId)
+                      && (definition.name !== 'retailops_get_batch' || argsRecord.batchId === scopedRetailOps.batchId)
+                      && (definition.name !== 'retailops_estimate_demand'
+                        || (argsRecord.storeId === scopedRetailOps.storeId && argsRecord.skuId === scopedRetailOps.skuId))
+                      && (definition.name !== 'retailops_measure_markdown'
+                        || (argsRecord.batchId === scopedRetailOps.batchId && argsRecord.policyId === scopedRetailOps.policyId
+                          && argsRecord.policyRevision === scopedRetailOps.policyRevision)));
+                if (!inScope) throw new Error('RETAILOPS_ANALYSIS_SCOPE_REJECTED');
+                return definition.execute(args, { signal: context.abortSignal });
               },
             );
+            const expectedSuccessStatus = retailOpsReadSuccessStatusFor(definition.name);
+            if (!analysisScope || !result || typeof result !== 'object'
+              || expectedSuccessStatus === undefined
+              || (result as Record<string, unknown>).status !== expectedSuccessStatus)
+              return { output: [{ type: 'text' as const, text: JSON.stringify(result) }] };
+            const analysisSourceAfter = await adapter.productToolSource(api.conversationId, api.taskId);
+            const analysisTaskAfter = retailOpsAnalysisTaskBinding(analysisSourceAfter);
+            if (!analysisSourceBefore || !analysisTaskBefore
+              || analysisTaskBefore.taskId !== analysisTaskAfter.taskId
+              || analysisTaskBefore.submissionId !== analysisTaskAfter.submissionId
+              || analysisTaskBefore.generationTaskId !== analysisTaskAfter.generationTaskId
+              || analysisTaskBefore.toolTaskId !== analysisTaskAfter.toolTaskId
+              || analysisSourceBefore.conversationId !== analysisSourceAfter.conversationId
+              || JSON.stringify(analysisSourceBefore.inputs) !== JSON.stringify(analysisSourceAfter.inputs))
+              throw new Error('RETAILOPS_ANALYSIS_NATIVE_TASK_CHANGED');
+
+            const metadata = collectAnalysisResultMetadata(
+              result,
+              (id) => repositories.evidence.findById(id) !== undefined,
+            );
+            const resultRef = randomUUID();
+            const binding = analysisToolResultBindingSchema.parse({
+              sessionId,
+              taskId: analysisTaskAfter.taskId,
+              submissionId: analysisTaskAfter.submissionId,
+              generationTaskId: analysisTaskAfter.generationTaskId,
+              toolTaskId: analysisTaskAfter.toolTaskId,
+              resultRef,
+              toolCallId: api.callId,
+              toolName: analysisToolNameSchema.parse(definition.name),
+              resultDigest: digestAnalysisData(result),
+              argumentsDigest: digestAnalysisData(args),
+              evidenceIds: metadata.evidenceIds,
+              sourceKinds: metadata.sourceKinds,
+              observedAt: metadata.observedAt,
+              freshness: metadata.stale
+                ? 'STALE'
+                : definition.name === 'retailops_estimate_demand'
+                  ? 'HISTORICAL'
+                  : 'CURRENT',
+            });
+            const visible = {
+              ...(result as Record<string, unknown>),
+              analysisResultRef: resultRef,
+              analysisDataDigest: binding.resultDigest,
+              analysisResultBinding: binding,
+            };
+            const modelOutput = modelVisibleAnalysisToolResult(
+              definition.name,
+              visible,
+              binding,
+            );
             return {
-              output: [{ type: 'text' as const, text: JSON.stringify(result) }],
+              output: [{ type: 'text' as const, text: JSON.stringify(modelOutput) }],
+              details: {
+                kind: retailOpsAnalysisResultDetailsKind,
+                payload: visible,
+              },
             };
           },
         }),
       );
+
+      if (!analysisScope) return registeredReads;
+      const createSubmitTool = (
+        scope: RetailOpsAnalysisScope,
+        trustedResults: ReadonlyMap<string, TrustedAnalysisToolResult> = new Map(),
+      ) =>
+        createRetailOpsSubmitAnalysisDraftTool({
+          dependencies(context) {
+            const verify = () => {
+              authorize('retailops_submit_analysis_draft');
+              verifyRetailOpsAuthority();
+              assertRetailOpsAnalysisProvider(
+                analysisConfig,
+                runtime,
+                model,
+                productModelConfiguration(runtime.workspace_jid, runtime.provider_id),
+              );
+            };
+            const revisions = new SqliteDraftRevisionRepository(database);
+            const revisionService = new DraftRevisionApplicationService(repositories, revisions);
+            return {
+              repositories,
+              revisions,
+              revisionService,
+              scope,
+              sessionId,
+              taskId: context.taskId,
+              submitCallId: context.callId,
+              idempotencyKey: sessionId + ':' + context.taskId,
+              trustedResults,
+              authorize: verify,
+              transaction: <T>(action: () => T extends PromiseLike<unknown> ? never : T) =>
+                withRetailOpsTransaction(database, action),
+            };
+          },
+        });
+      const submitTool = createSubmitTool(analysisScope!);
+      const submitParameters = Type.Object({
+        disposition: Type.Enum(['NO_ACTION', 'ACTION_PROPOSED']),
+        rationale: Type.String({ minLength: 1, maxLength: 2000 }),
+        uncertainties: Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { maxItems: 32 }),
+        resultRefs: Type.Array(Type.String({ minLength: 1, maxLength: 128 }), { minItems: 1, maxItems: 32 }),
+        proposal: Type.Optional(Type.Object({
+          resultRef: Type.String({ minLength: 1, maxLength: 128 }),
+          candidateOrdinal: Type.Integer({ minimum: 0 }),
+        })),
+      });
+      const submitRegistration = defineTool({
+        name: submitTool.name,
+        description: submitTool.description,
+        parameters: submitParameters,
+        replay: 'safe',
+        async execute(args, api) {
+          const verifyTool = await authorizeTool(submitTool.name, api);
+          verifyTool();
+          verifyRetailOpsAuthority();
+          const nativeSource = await adapter.productToolSource(api.conversationId, api.taskId);
+          const taskBinding = retailOpsAnalysisTaskBinding(nativeSource);
+          const persistedResults = await adapter.productToolResults(api.conversationId, api.taskId);
+          await waitAtRetailOpsAnalysisRecoveryTestBarrier({
+            storeDir: STORE_DIR,
+            sessionId,
+            submitCallId: api.callId,
+            resultRecords: persistedResults,
+          });
+          const trustedResults = new Map<string, TrustedAnalysisToolResult>();
+          for (const persisted of persistedResults) {
+            const parsedToolName = analysisToolNameSchema.safeParse(persisted.toolName);
+            if (!parsedToolName.success) continue;
+            const payload = persistedAnalysisToolPayload(
+              persisted.details,
+              persisted.outputText,
+            );
+            if (isStructuredRetailOpsReadFailure(payload)) continue;
+            if (payload.status !== retailOpsReadSuccessStatusFor(parsedToolName.data))
+              throw new Error('RETAILOPS_ANALYSIS_NATIVE_RESULT_STATUS_INVALID');
+            const binding = analysisToolResultBindingSchema.safeParse(payload.analysisResultBinding);
+            if (!binding.success)
+              throw new Error('RETAILOPS_ANALYSIS_NATIVE_BINDING_MISSING');
+            const rawResult = { ...payload };
+            delete rawResult.analysisResultBinding;
+            delete rawResult.analysisResultRef;
+            delete rawResult.analysisDataDigest;
+            const value = binding.data;
+            if (
+              value.sessionId !== sessionId ||
+              value.taskId !== taskBinding.taskId ||
+              value.submissionId !== taskBinding.submissionId ||
+              value.generationTaskId !== persisted.generationTaskId ||
+              value.toolTaskId !== persisted.toolTaskId ||
+              value.toolCallId !== persisted.callId ||
+              value.toolName !== parsedToolName.data ||
+              digestAnalysisData(persisted.arguments) !== value.argumentsDigest ||
+              payload.analysisResultRef !== value.resultRef ||
+              payload.analysisDataDigest !== value.resultDigest ||
+              digestAnalysisData(rawResult) !== value.resultDigest
+            )
+              throw new Error('RETAILOPS_ANALYSIS_NATIVE_BINDING_MISMATCH');
+            trustedResults.set(value.resultRef, {
+              binding: value,
+              argumentsDigest: value.argumentsDigest,
+              result: rawResult,
+            });
+          }
+          const command = submitAnalysisDraftCommandSchema.safeParse(args);
+          if (!command.success) throw new Error('RETAILOPS_ANALYSIS_COMMAND_INVALID');
+          const referencedBatchResults = command.data.resultRefs
+            .map((resultRef) => trustedResults.get(resultRef))
+            .filter((item): item is TrustedAnalysisToolResult =>
+              item !== undefined && item.binding.toolName === 'retailops_get_batch');
+          const selectedScopes = referencedBatchResults.map((item) => {
+            const batchId = (item.result as Record<string, any>).batch?.id;
+            return analysisScopes.find((scope) => scope.batchId === batchId);
+          });
+          if (selectedScopes.length === 0 || selectedScopes.some((scope) => scope === undefined)
+            || selectedScopes.some((scope) => scope!.batchId !== selectedScopes[0]!.batchId))
+            throw new Error('RETAILOPS_ANALYSIS_SCOPE_REJECTED');
+          const scopedSubmitTool = createSubmitTool(selectedScopes[0]!, trustedResults);
+          const saved = scopedSubmitTool.execute(args, {
+            sessionId,
+            taskId: taskBinding.taskId,
+            callId: api.callId,
+          });
+          return { output: [{ type: 'text' as const, text: JSON.stringify(saved) }] };
+        },
+      });
+      return [...registeredReads, submitRegistration];
     })();
+
     const productTools = [
       read,
       artifact,
@@ -1947,7 +2511,7 @@ export class ProductRuntimeService {
     ];
     const selectBaseTools = () => {
       if (validationConfig) return [read];
-      if (validationScope) return retailOpsTools;
+      if (validationScope || analysisScope) return retailOpsTools;
       const capabilities = memberSessionLease(sessionId)
         ? (JSON.parse(
             assertMemberAuthority(sessionId).grant.tool_capabilities,
@@ -1959,7 +2523,7 @@ export class ProductRuntimeService {
     };
     const baseTools = selectBaseTools();
     const peerTools =
-      !validationConfig && groupSessionOrigin(sessionId)
+      !validationConfig && !analysisScope && groupSessionOrigin(sessionId)
         ? [askGroup, readGroup]
         : [];
     const tools = memberSessionLease(sessionId)
@@ -2101,6 +2665,7 @@ export class ProductRuntimeService {
             if (
               !validationConfig &&
               !validationScope &&
+              !analysisScope &&
               !memberSessionLease(sessionId) &&
               !groupSessionOrigin(sessionId)
             ) {
@@ -2211,8 +2776,8 @@ export class ProductRuntimeService {
     };
     try {
       const mcpExecutionOwner = randomUUID();
-      // Either validation mode is denied access to external MCP servers.
-      const mcp = validationConfig || validationScope
+      // Every scoped RetailOps validation/analysis mode is denied access to external MCP servers.
+      const mcp = validationConfig || validationScope || analysisScope
         ? undefined
         : await openSessionMcp({
             sessionId,
@@ -2337,7 +2902,7 @@ export class ProductRuntimeService {
         : undefined;
       if (mcpExtension) registry.install(mcpExtension);
       const extensions = mcpExtension ? [extension, mcpExtension] : [extension];
-      if (!validationConfig && !validationScope)
+      if (!validationConfig && !validationScope && !analysisScope)
         recoverMcpDispatches(
           sessionId,
           runtime.owner_user_id,
@@ -2843,6 +3408,16 @@ export class ProductRuntimeService {
     const failure = result.completed
       ? null
       : classifyDurableFailure(result.reason, result.reasonDetail);
+    const projectedAnswer =
+      result.completed &&
+      RETAILOPS_ANALYSIS_CONFIG &&
+      Number.isSafeInteger(id) && id > 0
+        ? appendRetailOpsAnalysisDraftReceipt(
+            result.text,
+            input.session_id,
+            id,
+          )
+        : result.text;
     let projected:
       | {
           id: string;
@@ -2883,7 +3458,7 @@ export class ProductRuntimeService {
           sender: 'pi-durable',
           sender_name: 'MiniClaw',
           content: result.completed
-            ? result.text
+            ? projectedAnswer
             : durableIncompleteAnswer(result.reason, result.reasonDetail),
           timestamp,
           is_from_me: true,

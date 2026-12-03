@@ -12,7 +12,7 @@ import {
   type DraftRevisionEvent,
   type DraftRevisionStatusEvent,
 } from '../../domain/decision/draft-revision.js';
-export { canonicalizeDraftRevisionValue } from '../../domain/decision/draft-revision.js';
+export { canonicalizeDraftRevisionValue, canonicalSha256 } from '../../domain/decision/draft-revision.js';
 import { evidenceSchema } from '../../domain/evidence/evidence.js';
 import { batchSchema } from '../../domain/inventory/batch.js';
 import { productSchema } from '../../domain/product/product.js';
@@ -178,7 +178,9 @@ export class DraftRevisionApplicationService {
       throw invalidSource('Policy', policyResult.success ? 'policy identity does not match the input snapshot' : policyResult.error.message);
     }
     const policy = policyResult.data;
-    assertEvidenceInSnapshot('Policy ' + policy.id + '/' + policy.revision, policy.evidenceIds);
+    if (draft.analysisDecision?.disposition !== 'NO_ACTION') {
+      assertEvidenceInSnapshot('Policy ' + policy.id + '/' + policy.revision, policy.evidenceIds);
+    }
 
     const evidence = draft.inputSnapshot.evidenceIds.map((id) => {
       const value = this.sources.evidence.findById(id);
@@ -205,6 +207,7 @@ export class DraftRevisionApplicationService {
         canonicalDigest: canonicalSha256(item),
       })),
       policy,
+      ...(draft.analysisDecision ? { analysisDecision: draft.analysisDecision } : {}),
     };
     const canonicalDigest = calculateDraftRevisionDigest(draft.contractVersion, content);
     const seedResult = draftRevisionSeedSchema.safeParse({
@@ -248,6 +251,17 @@ export class DraftRevisionApplicationService {
     const revision = this.revisions.findRevisionByDraftIdAndNumber(command.draftId, command.revision);
     if (revision === undefined) {
       throw new DraftRevisionServiceError('REVISION_NOT_FOUND', 'Draft revision was not found');
+    }
+    const draft = this.sources.drafts.findById(command.draftId);
+    if (draft === undefined) {
+      throw new DraftRevisionServiceError('DRAFT_NOT_FOUND', 'Draft ' + command.draftId + ' was not found');
+    }
+    const parsedDraft = draftSchema.safeParse(draft);
+    if (!parsedDraft.success) {
+      throw invalidSource('Draft', parsedDraft.error.message);
+    }
+    if (parsedDraft.data.analysisDecision?.disposition === 'NO_ACTION') {
+      throw new DraftRevisionServiceError('ILLEGAL_STATUS_TRANSITION', 'NO_ACTION Drafts remain DRAFTED and cannot enter approval or execution lifecycle');
     }
     const currentStatus = this.revisions.getCurrentStatus(command.draftId, command.revision) ?? revision.initialStatus;
     if (!canTransitionDraft(currentStatus, command.toStatus, {})) {

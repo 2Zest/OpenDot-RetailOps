@@ -172,4 +172,32 @@ describe('conversation-agent startup recovery', () => {
       }),
     ).toBe(false);
   });
+
+  test('does not replay terminal Product Inputs but preserves unfinished recovery', () => {
+    const failed = { timestamp: '2026-11-01T08:52:26.741Z', id: 'failed-input' };
+    const submitted = { timestamp: '2026-11-02T09:00:00.000Z', id: 'submitted-input' };
+    const terminalMessageIds = new Set(['failed-input']);
+
+    expect(
+      shouldRecoverConversationAgent({
+        pending: [failed],
+        latestRecoveryNotice: null,
+        terminalMessageIds,
+      }),
+    ).toBe(false);
+    expect(
+      shouldRecoverConversationAgent({
+        pending: [failed, submitted],
+        latestRecoveryNotice: null,
+        terminalMessageIds,
+      }),
+    ).toBe(true);
+    expect(
+      shouldRecoverConversationAgent({
+        pending: [submitted],
+        latestRecoveryNotice: null,
+        terminalMessageIds,
+      }),
+    ).toBe(true);
+  });
 });

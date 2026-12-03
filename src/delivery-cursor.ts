@@ -102,9 +102,14 @@ export function shouldRecoverPendingHistory(
 export function shouldRecoverConversationAgent(input: {
   pending: CursorOrderedMessage[];
   latestRecoveryNotice: CursorOrderedMessage | null;
+  /** Persisted Product Inputs that have already completed or failed. */
+  terminalMessageIds?: ReadonlySet<string>;
 }): boolean {
-  if (input.pending.length === 0) return false;
+  const recoverable = input.pending.filter(
+    (message) => !input.terminalMessageIds?.has(message.id),
+  );
+  if (recoverable.length === 0) return false;
   if (!input.latestRecoveryNotice) return true;
-  const latestPending = input.pending[input.pending.length - 1];
+  const latestPending = recoverable[recoverable.length - 1];
   return cursorKey(latestPending) > cursorKey(input.latestRecoveryNotice);
 }

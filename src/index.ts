@@ -12,7 +12,10 @@ import {
   getProductRuntimeService,
 } from './personal-agent/product-runtime.js';
 import { registerDurableImSender } from './personal-agent/durable-im-notice.js';
-import { getProductRuntime } from './personal-agent/product-runtime-store.js';
+import {
+  getProductRuntime,
+  listTerminalProductInputMessageIds,
+} from './personal-agent/product-runtime-store.js';
 import { startStoredHostObservability } from './personal-agent/host-observability-config.js';
 import { getHostObservability } from './personal-agent/host-observability.js';
 import { CodingToolObservationTracker } from './personal-agent/coding-tool-observation.js';
@@ -18342,22 +18345,34 @@ function recoverConversationAgents(): void {
       const sinceCursor = committedCursor || EMPTY_CURSOR;
       const pending = getMessagesSince(virtualChatJid, sinceCursor);
       const latestRecoveryNotice = getLatestRecoveryNotice(virtualChatJid);
+      const productRuntime = getProductRuntime(agentId);
+      const terminalMessageIds =
+        productRuntime?.runtime_kind === 'pi-durable'
+          ? listTerminalProductInputMessageIds(agentId)
+          : undefined;
 
       if (
         !shouldRecoverConversationAgent({
           pending,
           latestRecoveryNotice,
+          terminalMessageIds,
         })
       ) {
         if (pending.length > 0) {
+          const terminalPendingCount = terminalMessageIds
+            ? pending.filter((message) => terminalMessageIds.has(message.id)).length
+            : 0;
           logger.info(
             {
               agentId,
               agentName: agent.name,
               pendingCount: pending.length,
+              terminalProductInputCount: terminalPendingCount,
               noticeAt: latestRecoveryNotice?.timestamp ?? null,
             },
-            'Recovery: pending batch was already recovered; skipping duplicate notice',
+            terminalPendingCount === pending.length
+              ? 'Recovery: all pending Product Inputs are terminal; skipping replay'
+              : 'Recovery: pending batch was already recovered; skipping duplicate notice',
           );
         }
         continue;

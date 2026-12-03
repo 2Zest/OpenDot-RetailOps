@@ -31,7 +31,7 @@ test('formal product admission resumes the original Durable submission after kil
   let child: ChildProcess | undefined;
   let cookie = '';
   let hold = true;
-  let providerMode: 'read' | 'artifact' | 'goal' | 'loop' = 'read';
+  let providerMode: 'read' | 'artifact' | 'goal' | 'loop' | 'fail' = 'read';
   let readPath = 'fixture.txt';
   const requests: { messages: { role: string; content?: unknown }[] }[] = [];
   const held = new Set<ServerResponse>();
@@ -40,6 +40,11 @@ test('formal product admission resumes the original Durable submission after kil
     for await (const chunk of request) raw += chunk;
     const body = JSON.parse(raw) as (typeof requests)[number];
     requests.push(body);
+    if (providerMode === 'fail') {
+      response.writeHead(401, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ error: { message: 'synthetic provider failure' } }));
+      return;
+    }
     if (hold) {
       held.add(response);
       response.once('close', () => held.delete(response));
@@ -573,6 +578,83 @@ test('formal product admission resumes the original Durable submission after kil
         })
       ).status,
     ).toBe(409);
+
+    const terminalSessionId = id;
+    const terminalRuntimeUrl = snapshotUrl;
+    expect((await request(terminalRuntimeUrl)).status).toBe(200);
+    const priorTerminalInputs = (await request(terminalRuntimeUrl)).body.inputs as unknown[];
+    providerMode = 'fail';
+    const terminalInput = await request('/api/messages', 'POST', {
+      chatJid: jid,
+      agentId: terminalSessionId,
+      requestId: randomUUID(),
+      content: 'TERMINAL_PROVIDER_FAILURE_MUST_NOT_REPLAY',
+      followUpBehavior: 'queue',
+    });
+    expect(terminalInput.status).toBe(200);
+    try {
+      await waitFor(async () => {
+        const snapshot = await request(terminalRuntimeUrl);
+        return snapshot.body.inputs?.some(
+          (entry: { state: string }) => entry.state === 'failed',
+        );
+      }, 8_000);
+    } catch {
+      const snapshot = await request(terminalRuntimeUrl);
+      const attempts = requests.filter((entry) =>
+        JSON.stringify(entry.messages).includes('TERMINAL_PROVIDER_FAILURE_MUST_NOT_REPLAY'),
+      );
+      throw new Error(JSON.stringify({
+        terminalSnapshot: snapshot.body,
+        attempts: attempts.length,
+        providerMode,
+      }));
+    }
+    const failedBeforeRestart = (await request(terminalRuntimeUrl)).body.inputs.at(-1);
+    expect(failedBeforeRestart.submission_id).toEqual(expect.any(Number));
+    expect(Array.isArray(priorTerminalInputs)).toBe(true);
+    const failedMarkerRequests = () => requests.filter((entry) =>
+      JSON.stringify(entry.messages).includes('TERMINAL_PROVIDER_FAILURE_MUST_NOT_REPLAY'),
+    );
+    expect(failedMarkerRequests()).toHaveLength(1);
+    const nativeFailureDatabasePath = path.join(
+      root,
+      'data/db/durable-sessions',
+      `${terminalSessionId}.sqlite`,
+    );
+    const nativeFailureDb = new DatabaseSync(nativeFailureDatabasePath);
+    let submissionsBeforeRestart: number;
+    try {
+      submissionsBeforeRestart = (
+        nativeFailureDb.prepare('SELECT count(*) AS n FROM submissions').get() as { n: number }
+      ).n;
+      expect(submissionsBeforeRestart).toBe(priorTerminalInputs.length + 1);
+    } finally {
+      nativeFailureDb.close();
+    }
+
+    expect(await stop('SIGKILL')).toEqual([null, 'SIGKILL']);
+    providerMode = 'read';
+    hold = false;
+    await start(false);
+    await delay(1_000);
+    const failedAfterRestart = await request(terminalRuntimeUrl);
+    expect(failedAfterRestart.body.inputs).toHaveLength(priorTerminalInputs.length + 1);
+    expect(failedAfterRestart.body.inputs.at(-1)).toMatchObject({
+      id: failedBeforeRestart.id,
+      submission_id: failedBeforeRestart.submission_id,
+      state: 'failed',
+    });
+    expect(failedMarkerRequests()).toHaveLength(1);
+    const nativeFailureDbAfterRestart = new DatabaseSync(nativeFailureDatabasePath);
+    try {
+      expect(
+        (nativeFailureDbAfterRestart.prepare('SELECT count(*) AS n FROM submissions').get() as { n: number }).n,
+      ).toBe(submissionsBeforeRestart);
+    } finally {
+      nativeFailureDbAfterRestart.close();
+    }
+
     hold = true;
     expect(
       (

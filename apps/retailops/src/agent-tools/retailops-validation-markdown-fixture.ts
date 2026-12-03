@@ -4,6 +4,7 @@ import { markdownCalculationInputSchema } from '../domain/decision/markdown-calc
 import type { Policy } from '../domain/policy/policy.js';
 
 const batchId = 'batch-retailops-runtime-fixture';
+const productId = 'product-retailops-runtime-fixture';
 const policyId = 'policy-retailops-runtime-fixture';
 const policyRevision = 'policy-fixture-v1';
 const scenarioId = 'retailops-validation-simulated-single-sku';
@@ -48,21 +49,36 @@ function shiftAsOf(asOf: AsOf, days: number) {
 }
 
 /**
- * A deterministic, host-generated V0 validation scenario. These values are
- * synthetic and are available only to the explicitly scoped validation
- * Runtime; model arguments cannot alter prices, cost, inventory, or policy.
+ * A deterministic, host-generated V0 scenario. These values are synthetic
+ * and available only to an explicitly scoped Runtime; model arguments cannot
+ * alter prices, cost, inventory, or policy. Analysis callers must pass the
+ * exact scope already selected from their trusted host allowlist. Legacy
+ * validation callers retain the original fixed fixture identity.
  */
 export function createRetailOpsValidationMarkdownSnapshot(input: {
   readonly batch: Batch;
   readonly policy: Policy;
   readonly asOf: AsOf;
   readonly signal: AbortSignal;
+  readonly authorizedScope?: {
+    readonly productId: string;
+    readonly batchId: string;
+    readonly policyId: string;
+    readonly policyRevision: string;
+  };
 }) {
   if (input.signal.aborted) throw new Error('Validation snapshot cancelled');
+  const scope = input.authorizedScope ?? {
+    productId,
+    batchId,
+    policyId,
+    policyRevision,
+  };
   if (
-    input.batch.id !== batchId ||
-    input.policy.id !== policyId ||
-    input.policy.revision !== policyRevision ||
+    input.batch.id !== scope.batchId ||
+    input.batch.productId !== scope.productId ||
+    input.policy.id !== scope.policyId ||
+    input.policy.revision !== scope.policyRevision ||
     (input.asOf.basis === 'DATE_ONLY' && input.asOf.timeZone !== 'UTC') ||
     !Number.isFinite(
       Date.parse(
@@ -87,10 +103,14 @@ export function createRetailOpsValidationMarkdownSnapshot(input: {
     scenarioId,
     scenarioVersion,
   });
-  const policySource = source('POLICY_RULE', 'r11-simulated-policy', {
-    policyId,
-    policyRevision,
-  });
+  const policySource = source(
+    'POLICY_RULE',
+    'r19-simulated-policy',
+    {
+      policyId: input.policy.id,
+      policyRevision: input.policy.revision,
+    },
+  );
   const countSource = source('UNIT_COUNT', 'r11-simulated-demand', {
     unitCode,
     scenarioId,
